@@ -61,6 +61,18 @@ const tunBringUpDeadline = 120 * time.Second
 
 var tunHalfRoutes = []string{"0.0.0.0/1", "128.0.0.0/1"}
 
+// tunHalfRoutes6 covers the whole IPv6 space with a pair of more specific
+// routes, the same trick as the IPv4 pair: they win over the physical ::/0
+// default without disturbing it. Clients that ship their own resolver (Firefox
+// DoH / HTTPS RR) learn AAAA records that the engine's DNS hijack cannot
+// suppress; without these routes those connections leave v6 directly and their
+// bytes never reach the counters.
+var tunHalfRoutes6 = []string{"::/1", "8000::/1"}
+
+// tunIPv6 gives the utun a global v6 source address; its /64 also supplies the
+// link-local neighbour the -interface routes resolve through.
+const tunIPv6 = "fd00::1"
+
 // tunManager owns the utun/stack lifecycle and the macOS routing state.
 type tunManager struct {
 	mu         sync.Mutex
@@ -82,6 +94,12 @@ type tunManager struct {
 	upstreamRT atomic.Value // []string
 	routesUp   atomic.Bool
 	physScoped atomic.Bool
+	// IPv6 capture state, tracked separately because it is best-effort: a
+	// machine without working v6 keeps the v4 tunnel untouched.
+	v6Routes   atomic.Bool
+	v6Scoped   atomic.Bool
+	physIf6    atomic.Value // string
+	physGw6    atomic.Value // string
 	dnsBackup  atomic.Value // []tunDNSEntry
 	rollbackFn atomic.Value // func(string)
 }
@@ -118,7 +136,7 @@ func hostTunStats() string {
 	name, _ := m.devName.Load().(string)
 	gw, _ := m.physGw.Load().(string)
 	thru, _ := m.upstreamRT.Load().([]string)
-	return fmt.Sprintf("utun=%s physical=%s gw=%s upstreamExceptions=%d", name, ifaceName(m), gw, len(thru))
+	return fmt.Sprintf("utun=%s physical=%s gw=%s upstreamExceptions=%d ipv6=%t", name, ifaceName(m), gw, len(thru), m.v6Routes.Load())
 }
 
 func ifaceName(m *tunManager) string {
@@ -233,6 +251,11 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		return errTunBringUpCanceled
 	}
 
+	// 3b. IPv6 capture, best effort. Do it before the stacks and the default
+	// routes so the teardown path always sees consistent state. Any failure
+	// only warns: an IPv4 tunnel must never be lost because v6 is unusual.
+	v6capture := m.prepareIPv6Locked()
+
 	// 4. Packet stack: captured TCP/UDP is relayed into the engine's SOCKS5
 	// inbound, where the normal routing, stats and DNS hijack apply.
 	px, perr2 := proxy.Parse(&url.URL{Scheme: "socks5", Host: params.Socks5Addr})
@@ -314,6 +337,18 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	}
 	m.routesUp.Store(true)
 
+	// 8b. IPv6 take-over, after the v4 one and only when both the address and
+	// the physical-scoped mirror are in place. Without that mirror the engine's
+	// own v6 dials (pinned to the physical NIC) would re-enter the tunnel and
+	// loop, so a partial setup stays uncaptured instead.
+	if v6capture {
+		if m.addIPv6TakeoverLocked() {
+			loggo.Info("[TUN] IPv6 captured via %s (::/1 + 8000::/1)", m.name)
+		} else {
+			loggo.Warn("[TUN] IPv6 take-over routes could not be installed; v6 traffic stays outside the tunnel")
+		}
+	}
+
 	if canceled() {
 		m.teardownLocked()
 		return errTunBringUpCanceled
@@ -325,6 +360,49 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		m.name, tunIPv4, tunMTU, ifName, gw, len(upstream))
 	m.startWatchdog(params)
 	return nil
+}
+
+// prepareIPv6Locked gives the utun a v6 address and installs the
+// physical-scoped mirror routes that keep the engine's own v6 dials on the
+// physical NIC. It reports whether IPv6 is safe to take over; every failure is
+// a warning because v4 capture must survive a machine with odd v6 setup.
+func (m *tunManager) prepareIPv6Locked() bool {
+	gw6, if6, ok := physicalDefaultRoute6()
+	if !ok {
+		loggo.Info("[TUN] no IPv6 default route; IPv6 stays outside the tunnel")
+		return false
+	}
+	if out, e := exec.Command("ifconfig", m.name, "inet6", tunIPv6, "prefixlen", "64", "up").CombinedOutput(); e != nil {
+		loggo.Warn("[TUN] IPv6 address on %s: %v: %s", m.name, e, strings.TrimSpace(string(out)))
+		return false
+	}
+	m.physIf6.Store(if6)
+	m.physGw6.Store(gw6)
+	m.v6Scoped.Store(true)
+	scoped := true
+	for _, netPrefix := range tunHalfRoutes6 {
+		out, e := exec.Command("route", "-n", "add", "-inet6", "-net", netPrefix, gw6, "-ifscope", if6).CombinedOutput()
+		if e != nil {
+			loggo.Warn("[TUN] IPv6 physical-scoped route %s via %s: %v: %s", netPrefix, gw6, e, strings.TrimSpace(string(out)))
+			scoped = false
+		}
+	}
+	return scoped
+}
+
+// addIPv6TakeoverLocked installs the two unscoped half routes that actually put
+// v6 traffic into the tunnel. Callers must have a successful prepareIPv6Locked.
+func (m *tunManager) addIPv6TakeoverLocked() bool {
+	// Recorded before the loop so a partial pair is still cleaned up.
+	m.v6Routes.Store(true)
+	ok := true
+	for _, netPrefix := range tunHalfRoutes6 {
+		if out, e := exec.Command("route", "-n", "add", "-inet6", "-net", netPrefix, "-interface", m.name).CombinedOutput(); e != nil {
+			loggo.Warn("[TUN] IPv6 route %s via %s: %v: %s", netPrefix, m.name, e, strings.TrimSpace(string(out)))
+			ok = false
+		}
+	}
+	return ok
 }
 
 func (m *tunManager) disable() error {
@@ -354,6 +432,11 @@ func (m *tunManager) teardownLocked() {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-interface", name).Run()
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", name).Run()
 		}
+		if m.v6Routes.Swap(false) {
+			for _, netPrefix := range tunHalfRoutes6 {
+				_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-interface", name).Run()
+			}
+		}
 	}
 	m.routesUp.Store(false)
 	if m.physScoped.Swap(false) {
@@ -362,6 +445,14 @@ func (m *tunManager) teardownLocked() {
 		for _, netPrefix := range tunHalfRoutes {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, gw, "-ifscope", ifName).Run()
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", ifName).Run()
+		}
+	}
+	if m.v6Scoped.Swap(false) {
+		if6, _ := m.physIf6.Load().(string)
+		gw6, _ := m.physGw6.Load().(string)
+		for _, netPrefix := range tunHalfRoutes6 {
+			_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, gw6, "-ifscope", if6).Run()
+			_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-ifscope", if6).Run()
 		}
 	}
 
@@ -411,6 +502,11 @@ func (m *tunManager) forceTeardown(reason string) {
 		for _, netPrefix := range tunHalfRoutes {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-interface", name).Run()
 		}
+		if m.v6Routes.Swap(false) {
+			for _, netPrefix := range tunHalfRoutes6 {
+				_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-interface", name).Run()
+			}
+		}
 		_ = exec.Command("ifconfig", name, "down").Run()
 	}
 	m.routesUp.Store(false)
@@ -420,6 +516,14 @@ func (m *tunManager) forceTeardown(reason string) {
 		for _, netPrefix := range tunHalfRoutes {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, gw, "-ifscope", ifName).Run()
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", ifName).Run()
+		}
+	}
+	if m.v6Scoped.Swap(false) {
+		if6, _ := m.physIf6.Load().(string)
+		gw6, _ := m.physGw6.Load().(string)
+		for _, netPrefix := range tunHalfRoutes6 {
+			_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, gw6, "-ifscope", if6).Run()
+			_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-ifscope", if6).Run()
 		}
 	}
 	restoreDNS()
@@ -489,6 +593,37 @@ func physicalDefaultRoute() (ifName string, ifIdx int, gw string, err error) {
 		return "", 0, "", ierr
 	}
 	return ifName, ifi.Index, gw, nil
+}
+
+// physicalDefaultRoute6 reads the current IPv6 default route. Unlike IPv4 a
+// missing v6 default is normal (v4-only network), so the caller treats the
+// result as optional.
+func physicalDefaultRoute6() (gw string, ifName string, ok bool) {
+	out, err := exec.Command("route", "-n", "get", "-inet6", "default").Output()
+	if err != nil {
+		return "", "", false
+	}
+	return parseIPv6DefaultRoute(string(out))
+}
+
+// parseIPv6DefaultRoute extracts gateway and interface from `route -n get
+// -inet6 default` output. Split out so the parsing is testable without root.
+func parseIPv6DefaultRoute(out string) (gw string, ifName string, ok bool) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if v, found := strings.CutPrefix(line, "gateway:"); found {
+			gw = strings.TrimSpace(v)
+		}
+		if v, found := strings.CutPrefix(line, "interface:"); found {
+			ifName = strings.TrimSpace(v)
+		}
+	}
+	// A link-local gateway ("fe80::1%en0") is the normal macOS case; anything
+	// empty means there is no usable v6 path.
+	if gw == "" || ifName == "" {
+		return "", "", false
+	}
+	return gw, ifName, true
 }
 
 // startWatchdog mirrors the Windows guard: prove the pipeline works shortly
