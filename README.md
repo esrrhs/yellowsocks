@@ -35,8 +35,6 @@ CLI over the same engine.
 - **Portable**: `yellowsocks-gui.exe`, `wintun.dll` and `config.yaml` in one
   folder; settings, logs and statistics stay beside them.
 
-Page-by-page feature guide: [WINDOWS.md](WINDOWS.md).
-
 ## macOS GUI
 
 ![YellowSocks on macOS](macos/screenshot-home.png)
