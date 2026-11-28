@@ -13,7 +13,7 @@ DNS、DoH、DoT、SOCKS5 和 HTTP 代理。国内域名与私有地址直连，�
 CIDR 和 GeoIP 路由规则转发到远端
 [SPP](https://github.com/esrrhs/spp) 或
 [pingtunnel](https://github.com/esrrhs/pingtunnel) 服务器。同一引擎同时提供
-Windows 桌面客户端与 Linux 命令行。
+Windows、macOS 桌面客户端与 Linux 命令行。
 
 ## Windows 客户端
 
@@ -32,6 +32,21 @@ Windows 桌面客户端与 Linux 命令行。
   即可运行，设置、日志和统计也保存在旁边。
 
 逐页功能说明见 [WINDOWS.zh-CN.md](WINDOWS.zh-CN.md)。
+
+## macOS 客户端
+
+![macOS 上的 YellowSocks](macos/screenshot-home.png)
+
+- **菜单栏应用**：不显示 Dock 图标，点关闭按钮只是隐藏窗口，点顶部状态栏
+  图标即可重新打开。
+- **TUN 模式**通过 `utun` 设备加 fake-ip DNS 接管绕过系统代理的程序；特权
+  助手只安装一次，之后启动不再反复要求输入管理员密码。
+- **一个窗口看全部**：实时连接（带进程名和图标）、速率、路由模式、30 分钟
+  国内/国外流量曲线、系统代理守护，以及节点页的逐节点流量和探测。
+- **托盘与后台**：菜单里可启动/停止、切换系统代理、TUN 和路由模式；支持
+  开机启动、单实例，并有守护进程在主程序退出后几秒内把它拉起。
+- **与 Windows 客户端共用引擎和界面**；设置、日志和统计保存在
+  `~/Library/Application Support/YellowSocks`。
 
 ## 命令行
 

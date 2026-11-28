@@ -35,7 +35,22 @@ func Control(network, address string, c syscall.RawConn) error {
 	if idx == 0 {
 		return nil
 	}
+	// A loopback destination must stay on the loopback interface: pinning it
+	// to the physical NIC would make the dial fail (on macOS the bind is an
+	// interface constraint, not just a routing hint).
+	if isLoopbackDialAddress(address) {
+		return nil
+	}
 	return bindControl(idx, network, c)
+}
+
+func isLoopbackDialAddress(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // WrapDialer returns d with the bind control installed.

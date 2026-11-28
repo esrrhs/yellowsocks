@@ -13,8 +13,8 @@ DNS, DoH, DoT, SOCKS5 and HTTP proxy. Domestic domains and private addresses go
 direct; everything else is forwarded to a remote
 [SPP](https://github.com/esrrhs/spp) or
 [pingtunnel](https://github.com/esrrhs/pingtunnel) server, with domain, CIDR
-and GeoIP routing rules. Ships as a Windows desktop app and a Linux CLI over
-the same engine.
+and GeoIP routing rules. Ships as Windows and macOS desktop apps and a Linux
+CLI over the same engine.
 
 ## Windows GUI
 
@@ -36,6 +36,24 @@ the same engine.
   folder; settings, logs and statistics stay beside them.
 
 Page-by-page feature guide: [WINDOWS.md](WINDOWS.md).
+
+## macOS GUI
+
+![YellowSocks on macOS](macos/screenshot-home.png)
+
+- **Menu-bar app**: no Dock icon, and closing the window only hides it; click
+  the status item to bring the window back.
+- **TUN mode** through a `utun` adapter with fake-ip DNS captures apps that
+  ignore the system proxy. A privileged helper is installed once, so later
+  starts do not ask for the administrator password again.
+- **One window for everything**: live connections with per-process names and
+  icons, rates, routing modes, the 30-minute domestic/foreign chart, a system
+  proxy guard, and per-node traffic and probes on the nodes page.
+- **Tray and background**: start/stop, proxy, TUN and routing mode from the
+  menu; launch at login, single instance, and a watchdog that restarts the app
+  within seconds if it disappears.
+- **Shared engine and UI** with the Windows client; settings, logs and
+  statistics live in `~/Library/Application Support/YellowSocks`.
 
 ## CLI
 

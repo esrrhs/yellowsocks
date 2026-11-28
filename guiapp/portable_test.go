@@ -13,6 +13,9 @@ import (
 // directory when it is writable (the normal case for `go test` binaries and
 // green deployments) and that the data files are named inside it.
 func TestPortableDataDir(t *testing.T) {
+	if !allowPortableDataDir() {
+		t.Skip("this platform always uses the per-user data directory")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip("no executable path in this environment")
@@ -43,6 +46,9 @@ func TestPortableDataDir(t *testing.T) {
 // live in the per-user directory are copied into a fresh portable directory
 // without overwriting anything already there.
 func TestAdoptUserData(t *testing.T) {
+	if !allowPortableDataDir() {
+		t.Skip("portable mode is not used on this platform")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip("no executable path in this environment")

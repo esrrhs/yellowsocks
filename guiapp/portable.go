@@ -36,13 +36,35 @@ func DataDir() string {
 }
 
 func resolveDataDir() string {
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		if dirWritable(dir) {
-			return dir
+	// An explicit --data-dir wins: the macOS TUN handover relaunches the app as
+	// root, whose own HOME would resolve to /var/root and lose the user's
+	// settings, so the original path is passed through on the command line.
+	if dir := dataDirOverride(); dir != "" {
+		return dir
+	}
+	if allowPortableDataDir() {
+		if exe, err := os.Executable(); err == nil {
+			dir := filepath.Dir(exe)
+			if dirWritable(dir) {
+				return dir
+			}
 		}
 	}
 	return userConfigDataDir()
+}
+
+// dataDirOverride reads --data-dir=VALUE or --data-dir VALUE.
+func dataDirOverride() string {
+	args := os.Args[1:]
+	for i, arg := range args {
+		if v, ok := strings.CutPrefix(arg, "--data-dir="); ok {
+			return v
+		}
+		if (arg == "--data-dir" || arg == "-data-dir") && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 // userConfigDataDir is the fallback location, shared in style with the CLI
@@ -103,6 +125,9 @@ func Boot() (logWritable bool, startHidden bool) {
 		return true, false
 	}
 	logWritable = PrepareWorkDir()
+	// Remember the directory's owner before the elevated copy creates its
+	// root-owned files in it.
+	recordDataDirOwner()
 	AdoptUserData()
 	return logWritable, StartHiddenRequested()
 }

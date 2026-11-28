@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -104,6 +105,10 @@ type EngineStatus struct {
 type App struct {
 	ctx context.Context
 
+	// startHidden mirrors Wails' StartHidden for this launch (a logon start is
+	// tray-only), so Startup knows whether to activate the window.
+	startHidden bool
+
 	mu             sync.Mutex
 	engine         *core.Engine
 	lastCfg        core.EngineConfig
@@ -182,8 +187,7 @@ type App struct {
 }
 
 // NewApp creates the App application struct that is bound to the frontend.
-func NewApp() *App {
-	// Rule-based routing is the default, and it has to be set here rather than
+func NewApp() *App { // Rule-based routing is the default, and it has to be set here rather than
 	// left empty: the tray and the window read this before Startup has loaded
 	// the settings file, and an empty mode would render as "no mode selected".
 	a := &App{
@@ -208,6 +212,17 @@ func NewApp() *App {
 // engine may auto-start per the persisted settings.
 func (a *App) Startup(ctx context.Context) {
 	a.ctx = ctx
+	// macOS: menu-bar-only app. The window and the status item keep working,
+	// but the Dock icon (and its "running" dot) goes away.
+	configureDock()
+	if !a.startHidden {
+		// Bring the freshly created window forward; accessory apps are not
+		// activated automatically when a window appears.
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			activateWindowApp()
+		}()
+	}
 	a.mu.Lock()
 	var st guiSettings
 	if s, err := loadSettings(); err == nil {
@@ -235,6 +250,10 @@ func (a *App) Startup(ctx context.Context) {
 		a.refreshLaunchAtLogin()
 	}()
 	a.loadLifetimeStats()
+	// A previous run that crashed with TUN up may have left the resolver
+	// takeover behind; put the machine's own DNS back before doing anything
+	// else, or every name lookup keeps failing until TUN is toggled again.
+	recoverTunResidue()
 	go runTray(a)
 	// A logon start is tray-only, so a double-click on the icon has to be able
 	// to pull the window up from here.
@@ -277,6 +296,9 @@ func (a *App) startEngineAndTun() {
 	_ = a.StartEngine()
 }
 
+// SetStartHidden records the Wails StartHidden flag for this launch.
+func (a *App) SetStartHidden(hidden bool) { a.startHidden = hidden }
+
 // beforeClose intercepts the window close event. Instead of quitting, the
 // window hides to the tray; real quits go through the tray menu, which sets
 // quitting first.
@@ -318,6 +340,9 @@ func (a *App) Shutdown(ctx context.Context) {
 	// only once the adapter is gone.
 	ReleaseSingleInstance()
 	a.shutdownOnce.Do(func() { close(a.shutdownDone) })
+	// Hand the data directory back to the user when this was the elevated TUN
+	// copy; a no-op otherwise.
+	restoreDataDirOwnership()
 }
 
 // StartEngine loads the config file and starts the proxy engine.
@@ -664,8 +689,16 @@ func (a *App) scheduleTunRetry(reason string) {
 func (a *App) applyTun() error {
 	a.tunApplyMu.Lock()
 	defer a.tunApplyMu.Unlock()
-	if tunIsActive() {
-		return nil
+	a.mu.Lock()
+	alreadyActive := a.tunActive
+	a.mu.Unlock()
+	if !alreadyActive && tunIsActive() {
+		// The adapter outlived a previous GUI (the helper is a daemon). Rebuild
+		// it instead of adopting it: fake-IP mappings live in the old engine
+		// process and resolution caches still point at them, so an adopted
+		// adapter would send traffic for addresses nobody can map any more.
+		// Tearing down also restores and re-applies the resolver takeover.
+		_ = tunDisable()
 	}
 	a.mu.Lock()
 	// A pending auto-retry must not resurrect TUN after the user turned the
@@ -680,7 +713,7 @@ func (a *App) applyTun() error {
 		return uiErr("err.tunNeedRunning", nil)
 	}
 
-	if !isElevated() {
+	if tunNeedsElevation() && !isElevated() {
 		// Persisted already; hand over to an elevated copy of ourselves and
 		// wait for it to prove it started (the user might decline the UAC
 		// prompt — this instance must stay alive in that case).
@@ -722,7 +755,7 @@ func (a *App) applyTun() error {
 
 	params := a.tunParamsFrom(cfg)
 	params.Soak = tunWatchdogSoak
-	loggo.Info("[GUI] applyTun: tunWatchdogSoak=%v active-before=%v", tunWatchdogSoak, tunIsActive())
+	loggo.Info("[GUI] applyTun: tunWatchdogSoak=%v active-before=%v euid=%d", tunWatchdogSoak, tunIsActive(), os.Geteuid())
 	if err := tunEnable(params); err != nil {
 		a.disableTUNDNS()
 		a.mu.Lock()
@@ -738,9 +771,16 @@ func (a *App) applyTun() error {
 		return err
 	}
 	// The adapter is up: flip the engine into TUN-mode DNS handling so every
+	a.bindEngineToPhysical()
 	// captured :53 query is answered in-process (smart split + fake-ip) and
 	// proxied domains reach the upstream by name instead of as real IPs.
 	a.enableTUNDNS()
+	// macOS runs the adapter in the privileged helper, so a helper-side
+	// watchdog rollback cannot call back into this process; poll the helper so
+	// the UI stops claiming TUN is up when it is not.
+	if !tunNeedsElevation() {
+		go a.tunHealthLoop()
+	}
 	a.mu.Lock()
 	a.tunActive = true
 	a.tunErr = ""
@@ -794,6 +834,31 @@ func (a *App) disableTUNDNS() {
 
 // tunParamsFrom collects the engine endpoints the TUN stack forwards into
 // plus the upstream IPs that need physical-gateway escape routes.
+// tunHealthLoop mirrors the helper's watchdog state into the UI. It stops as
+// soon as TUN is wanted off or already marked down.
+func (a *App) tunHealthLoop() {
+	for {
+		time.Sleep(5 * time.Second)
+		a.mu.Lock()
+		wanted, active := a.tunWanted, a.tunActive
+		a.mu.Unlock()
+		if !wanted || !active {
+			return
+		}
+		if tunIsActive() {
+			continue
+		}
+		a.mu.Lock()
+		a.tunActive = false
+		a.tunErr = "watchdog rollback: the privileged adapter went away"
+		a.mu.Unlock()
+		a.disableTUNDNS()
+		a.emitStatus()
+		loggo.Error("[GUI] TUN adapter disappeared (helper watchdog rollback)")
+		return
+	}
+}
+
 func (a *App) tunParamsFrom(cfg core.EngineConfig) TunParams {
 	params := TunParams{
 		Socks5Addr: cfg.Socks5Listen,
@@ -1373,11 +1438,52 @@ func (a *App) loadEngineConfig() (core.EngineConfig, error) {
 		StatsFile: statsPath(),
 	}
 	merged := fileCfg.MergeWithEngineConfig(base)
+	// The engine resolves its own upstream hostnames through the system
+	// resolver. With TUN's fake-ip active that resolver would hand back one of
+	// our synthetic addresses and the upstream dial would loop straight back
+	// into the tunnel. Upstream hosts are infrastructure, never proxied
+	// destinations, so force them onto the direct-resolution path.
+	merged.DirectDomains = withUpstreamDirectHosts(merged.DirectDomains, merged.SPPServer, merged.SPPNodes)
 	// The resolver needs the listener ports to exclude them from local-port
 	// lookups; they can change between engine restarts.
 	a.processResolver.UpdateListenPorts([]string{merged.Socks5Listen, merged.HTTPListen})
 	merged.ProcessResolver = a.processResolver
 	return merged, nil
+}
+
+// withUpstreamDirectHosts appends the upstream server hostnames to the direct
+// domain list so DNS never synthesises a fake address for them.
+func withUpstreamDirectHosts(direct []string, sppServer string, nodes []*sppclient.Node) []string {
+	seen := make(map[string]bool, len(direct))
+	for _, d := range direct {
+		seen[d] = true
+	}
+	add := func(host string) {
+		host = strings.TrimSpace(host)
+		if host == "" || seen[host] {
+			return
+		}
+		seen[host] = true
+		direct = append(direct, host)
+	}
+	addHostPort := func(addr string) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" {
+			return
+		}
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			add(host)
+			return
+		}
+		add(addr)
+	}
+	addHostPort(sppServer)
+	for _, n := range nodes {
+		if n != nil {
+			addHostPort(n.Server)
+		}
+	}
+	return direct
 }
 
 func (a *App) statusLocked() EngineStatus {

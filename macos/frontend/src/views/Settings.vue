@@ -2,32 +2,99 @@
 import { computed, onMounted, ref } from "vue";
 import { load as yamlLoad, dump as yamlDump } from "js-yaml";
 import { GetConfig, SaveConfig } from "../../wailsjs/go/guiapp/App";
+import { errText, t } from "../i18n";
+import type { MsgKey } from "../i18n";
 
 // The form edits the same flat keys as the CLI config file (FileConfig in
 // core/config). Every field not covered by a form section is still editable
 // through the YAML source mode, and unknown keys survive form saves because
 // saving merges onto the freshly parsed document.
+//
+// Labels are translated; the config key is shown next to them as code. That is
+// the one piece of English that belongs in both languages: it is the literal
+// key in config.yaml, not a gloss, so translating it would only hide which
+// line of the file the field writes.
+//
+// The fields are split into tabs, and a save writes only the active tab's
+// keys. That is deliberate: someone changing the upstream server should not
+// have to read (or silently commit) six other pages of settings, and a
+// half-finished edit on another tab stays in the form instead of being
+// overwritten by a save from this one.
+
+type Form = Record<string, any>;
+type GroupId = "listen" | "dns" | "routing" | "auth" | "api";
+
+interface Group {
+  id: GroupId;
+  titleKey: MsgKey;
+  keys: string[];
+}
+
+const groups: Group[] = [
+  {
+    id: "listen",
+    titleKey: "settings.sectionListen",
+    keys: ["socks5_listen", "http_listen", "dns_listen", "doh_listen", "dot_listen", "ipv6"],
+  },
+  { id: "dns", titleKey: "settings.sectionDns", keys: ["direct_dns", "doh_url"] },
+  {
+    id: "routing",
+    titleKey: "settings.sectionRouting",
+    keys: ["direct_domains", "direct_cidrs", "skip_country", "geoip_file", "china_domains", "gfw_domains"],
+  },
+  {
+    id: "auth",
+    titleKey: "settings.sectionTls",
+    keys: ["proxy_username", "proxy_password", "tls_cert", "tls_key"],
+  },
+  {
+    id: "api",
+    titleKey: "settings.sectionApi",
+    keys: [
+      "api_listen", "api_token", "api_readonly_token", "api_dashboard",
+      "api_pprof", "stats_file", "stats_history_hours", "loglevel",
+    ],
+  },
+];
 
 const mode = ref<"form" | "yaml">("form");
+const group = ref<GroupId>("listen");
 const raw = ref(""); // authoritative YAML text (source of truth)
 const doc = ref<Record<string, unknown>>({});
-const form = ref<Record<string, any>>({});
+const form = ref<Form>({});
 const message = ref("");
 const error = ref("");
 
-const sppProtos = [
-  "tcp", "udp", "rudp", "ricmp", "kcp", "quic", "rhttp", "rdns",
-  "pingtunnel", "socks5",
-];
 const loglevels = ["debug", "info", "warn", "error"];
 
-const proto = computed({
-  get: () => (form.value.spp_proto as string) || "tcp",
-  set: (v: string) => (form.value.spp_proto = v),
+const activeGroup = computed(() => groups.find((g) => g.id === group.value) ?? groups[0]);
+
+// "Allow LAN" is not a separate config key: it is the listen address of the
+// three inbound services. Exposing it as one switch keeps the user from having
+// to edit three strings and get them inconsistent (one bound to 0.0.0.0 and the
+// other two still on loopback is a confusing half-open proxy).
+function splitHostPort(addr: string): [string, string] {
+  if (!addr) return ["", ""];
+  const i = addr.lastIndexOf(":");
+  if (i < 0) return [addr, ""];
+  return [addr.slice(0, i), addr.slice(i)];
+}
+
+const allowLAN = computed({
+  get: () => {
+    const addrs = [form.value.socks5_listen, form.value.http_listen, form.value.dns_listen];
+    return addrs.some((a) => typeof a === "string" && a.startsWith("0.0.0.0:"));
+  },
+  set: (on: boolean) => {
+    const host = on ? "0.0.0.0" : "127.0.0.1";
+    for (const key of ["socks5_listen", "http_listen", "dns_listen"]) {
+      const [h, port] = splitHostPort(String(form.value[key] ?? ""));
+      // A field the user left empty stays empty (service disabled) rather than
+      // being turned into a listener they never asked for.
+      if (h) form.value[key] = host + port;
+    }
+  },
 });
-const isSocks5 = computed(() => proto.value === "socks5");
-const isSPP = computed(() => !isSocks5.value && proto.value !== "pingtunnel");
-const isRdns = computed(() => proto.value === "rdns");
 
 async function load() {
   error.value = "";
@@ -36,31 +103,16 @@ async function load() {
     raw.value = await GetConfig();
     parseDoc();
   } catch (e: any) {
-    error.value = String(e?.message ?? e);
+    error.value = errText(e);
   }
 }
 
-function parseDoc() {
-  try {
-    doc.value = (yamlLoad(raw.value) as Record<string, unknown>) ?? {};
-  } catch (e: any) {
-    error.value = `YAML 解析失败: ${String(e?.message ?? e)}`;
-    doc.value = {};
-  }
-  const d = doc.value;
+// One place maps document -> form, so "has this tab been edited" can be
+// answered by comparing against the same conversion instead of a second,
+// drifting copy of the defaults.
+function formFromDoc(d: Record<string, unknown>): Form {
   const lines = (v: unknown) => (Array.isArray(v) ? v.join("\n") : (v as string) ?? "");
-  form.value = {
-    spp_proto: (d.spp_proto as string) || "tcp",
-    spp_server: (d.spp_server as string) ?? "",
-    spp_key: (d.spp_key as string) ?? "",
-    spp_username: (d.spp_username as string) ?? "",
-    spp_password: (d.spp_password as string) ?? "",
-    spp_encrypt: (d.spp_encrypt as string) ?? "",
-    spp_compress: d.spp_compress,
-    spp_rdnsdomain: (d.spp_rdnsdomain as string) ?? "",
-    spp_rdnsupstream: (d.spp_rdnsupstream as string) ?? "",
-    spp_rdnspsk: (d.spp_rdnspsk as string) ?? "",
-    spp_rdnsquerytype: (d.spp_rdnsquerytype as string) ?? "",
+  return {
     socks5_listen: (d.socks5_listen as string) ?? "",
     http_listen: (d.http_listen as string) ?? "",
     dns_listen: (d.dns_listen as string) ?? "",
@@ -90,73 +142,73 @@ function parseDoc() {
   };
 }
 
-// Merge the edited form fields back onto the parsed document: keys not
-// present in the form (nodes, api_origins, ...) survive untouched; emptied
-// form fields are removed from the document.
-function applyForm(): string {
+function parseDoc() {
+  try {
+    doc.value = (yamlLoad(raw.value) as Record<string, unknown>) ?? {};
+  } catch (e: any) {
+    error.value = t("settings.yamlParseFailed", { msg: String(e?.message ?? e) });
+    doc.value = {};
+  }
+  form.value = formFromDoc(doc.value);
+}
+
+// Writers turn one form field into one document key. Only a handful need a
+// conversion (numbers, line lists, switches); everything else is copied as-is
+// and removed when emptied.
+const splitLines = (v: string) =>
+  v.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+function setKey(out: Record<string, unknown>, key: string, v: unknown) {
+  const empty =
+    v === "" || v === undefined || v === null ||
+    (Array.isArray(v) && v.length === 0) ||
+    v === false;
+  if (empty) {
+    delete out[key];
+  } else {
+    out[key] = v;
+  }
+}
+
+const writers: Record<string, (out: Record<string, unknown>, f: Form) => void> = {
+  stats_history_hours: (out, f) => {
+    const v = f.stats_history_hours;
+    if (v === undefined || v === null || v === "") delete out.stats_history_hours;
+    else out.stats_history_hours = Number(v);
+  },
+  direct_domains: (out, f) => setKey(out, "direct_domains", splitLines(f.direct_domains ?? "")),
+  direct_cidrs: (out, f) => setKey(out, "direct_cidrs", splitLines(f.direct_cidrs ?? "")),
+  ipv6: (out, f) => setKey(out, "ipv6", f.ipv6 === true),
+  api_dashboard: (out, f) => setKey(out, "api_dashboard", f.api_dashboard === true),
+  api_pprof: (out, f) => setKey(out, "api_pprof", f.api_pprof === true),
+};
+
+// Merge the given keys onto the parsed document: keys outside the list (the
+// other tabs' fields, nodes, api_origins, ...) keep the file's current value.
+function applyKeys(keys: string[]): string {
   const out: Record<string, unknown> = { ...doc.value };
-  const f = form.value;
-  const set = (key: string, v: unknown) => {
-    const empty =
-      v === "" || v === undefined || v === null ||
-      (Array.isArray(v) && v.length === 0) ||
-      v === false;
-    if (empty) {
-      delete out[key];
-    } else {
-      out[key] = v;
-    }
-  };
-  const splitLines = (v: string) =>
-    v.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-
-  set("spp_proto", f.spp_proto);
-  set("spp_server", f.spp_server);
-  set("spp_key", f.spp_key);
-  set("spp_username", f.spp_username);
-  set("spp_password", f.spp_password);
-  set("spp_encrypt", f.spp_encrypt);
-  if (f.spp_compress !== undefined && f.spp_compress !== null && f.spp_compress !== "") {
-    set("spp_compress", Number(f.spp_compress));
-  } else {
-    delete out.spp_compress;
+  for (const key of keys) {
+    const writer = writers[key];
+    if (writer) writer(out, form.value);
+    else setKey(out, key, form.value[key]);
   }
-  set("spp_rdnsdomain", f.spp_rdnsdomain);
-  set("spp_rdnsupstream", f.spp_rdnsupstream);
-  set("spp_rdnspsk", f.spp_rdnspsk);
-  set("spp_rdnsquerytype", f.spp_rdnsquerytype);
-  set("socks5_listen", f.socks5_listen);
-  set("http_listen", f.http_listen);
-  set("dns_listen", f.dns_listen);
-  set("doh_listen", f.doh_listen);
-  set("dot_listen", f.dot_listen);
-  set("ipv6", f.ipv6 === true);
-  set("proxy_username", f.proxy_username);
-  set("proxy_password", f.proxy_password);
-  set("tls_cert", f.tls_cert);
-  set("tls_key", f.tls_key);
-  set("direct_dns", f.direct_dns);
-  set("doh_url", f.doh_url);
-  set("direct_domains", splitLines(f.direct_domains ?? ""));
-  set("direct_cidrs", splitLines(f.direct_cidrs ?? ""));
-  set("skip_country", f.skip_country);
-  set("geoip_file", f.geoip_file);
-  set("china_domains", f.china_domains);
-  set("gfw_domains", f.gfw_domains);
-  set("api_listen", f.api_listen);
-  set("api_token", f.api_token);
-  set("api_readonly_token", f.api_readonly_token);
-  set("api_dashboard", f.api_dashboard === true);
-  set("api_pprof", f.api_pprof === true);
-  set("stats_file", f.stats_file);
-  if (f.stats_history_hours !== undefined && f.stats_history_hours !== null && f.stats_history_hours !== "") {
-    set("stats_history_hours", Number(f.stats_history_hours));
-  } else {
-    delete out.stats_history_hours;
-  }
-  set("loglevel", f.loglevel);
-
   return yamlDump(out, { lineWidth: -1 });
+}
+
+// What the file currently says, in form shape: the baseline for the "unsaved"
+// dot on each tab.
+const pristine = computed(() => formFromDoc(doc.value));
+
+function sameValue(a: unknown, b: unknown): boolean {
+  // An unchecked switch reads as false in one place and undefined (key absent)
+  // in the other; both mean "off".
+  if (typeof a === "boolean" || typeof b === "boolean") return !!a === !!b;
+  return String(a ?? "") === String(b ?? "");
+}
+
+function isDirty(g: Group): boolean {
+  const base = pristine.value;
+  return g.keys.some((k) => !sameValue(base[k], form.value[k]));
 }
 
 async function save() {
@@ -167,19 +219,22 @@ async function save() {
     content = raw.value;
   } else {
     try {
-      content = applyForm();
+      content = applyKeys(activeGroup.value.keys);
     } catch (e: any) {
-      error.value = `生成 YAML 失败: ${String(e?.message ?? e)}`;
+      error.value = t("settings.yamlBuildFailed", { msg: String(e?.message ?? e) });
       return;
     }
   }
   try {
     await SaveConfig(content);
-    message.value = "已保存,启动或重启引擎后生效";
+    message.value =
+      mode.value === "yaml"
+        ? t("settings.saved")
+        : t("settings.savedTab", { name: t(activeGroup.value.titleKey) });
     raw.value = content;
     doc.value = (yamlLoad(content) as Record<string, unknown>) ?? {};
   } catch (e: any) {
-    error.value = String(e?.message ?? e);
+    error.value = errText(e);
   }
 }
 
@@ -187,11 +242,12 @@ function switchMode(m: "form" | "yaml") {
   if (m === mode.value) return;
   error.value = "";
   if (m === "yaml") {
-    // carry current form edits into the raw view
+    // carry the edits of every tab into the raw view: the editor shows the
+    // whole file, so a single tab would be a lie about what is on screen
     try {
-      raw.value = applyForm();
+      raw.value = applyKeys(groups.flatMap((g) => g.keys));
     } catch (e: any) {
-      error.value = `生成 YAML 失败: ${String(e?.message ?? e)}`;
+      error.value = t("settings.yamlBuildFailed", { msg: String(e?.message ?? e) });
       return;
     }
   } else {
@@ -206,144 +262,115 @@ onMounted(load);
 <template>
   <section class="page">
     <div class="settings-head">
-      <h2>设置</h2>
+      <h2>{{ t("settings.title") }}</h2>
       <div class="mode-switch">
-        <button class="btn small" :class="{ active: mode === 'form' }" @click="switchMode('form')">表单</button>
-        <button class="btn small" :class="{ active: mode === 'yaml' }" @click="switchMode('yaml')">YAML 源码</button>
+        <button class="btn small" :class="{ active: mode === 'form' }" @click="switchMode('form')">
+          {{ t("settings.form") }}
+        </button>
+        <button class="btn small" :class="{ active: mode === 'yaml' }" @click="switchMode('yaml')">
+          {{ t("settings.yaml") }}
+        </button>
       </div>
     </div>
-    <p class="hint">
-      配置与 CLI 的 config.yaml 完全同格式,可互相拷贝。表单模式保存时会合并回原文档,
-      未在表单中出现的高级字段(nodes、api_origins 等)不会丢失;YAML 源码模式保留注释。
-      全部字段说明见仓库根目录 config.example.yaml。
-    </p>
+    <p class="hint">{{ t("settings.hint") }}</p>
 
     <template v-if="mode === 'form'">
-      <div class="card section">
-        <h3>上游服务器</h3>
-        <div class="form-grid">
-          <label>协议 spp_proto</label>
-          <select v-model="form.spp_proto">
-            <option v-for="p in sppProtos" :key="p" :value="p">{{ p }}</option>
-          </select>
-
-          <label>地址 spp_server</label>
-          <input v-model="form.spp_server" :placeholder="isSocks5 ? '192.168.0.105:1080' : '1.2.3.4:8888'" />
-
-          <template v-if="isSocks5">
-            <label>用户名 spp_username</label>
-            <input v-model="form.spp_username" placeholder="无认证则留空" />
-            <label>密码 spp_password</label>
-            <input v-model="form.spp_password" type="password" placeholder="无认证则留空" />
-          </template>
-
-          <template v-if="!isSocks5">
-            <label>密钥 spp_key</label>
-            <input v-model="form.spp_key" />
-          </template>
-
-          <template v-if="isSPP">
-            <label>加密 spp_encrypt</label>
-            <input v-model="form.spp_encrypt" placeholder="default" />
-            <label>压缩 spp_compress</label>
-            <input v-model="form.spp_compress" type="number" placeholder="128" />
-          </template>
-
-          <template v-if="isRdns">
-            <label>隧道域名 spp_rdnsdomain</label>
-            <input v-model="form.spp_rdnsdomain" placeholder="tunnel.example.com" />
-            <label>上游 DNS spp_rdnsupstream</label>
-            <input v-model="form.spp_rdnsupstream" />
-            <label>PSK spp_rdnspsk</label>
-            <input v-model="form.spp_rdnspsk" />
-            <label>查询类型 spp_rdnsquerytype</label>
-            <select v-model="form.spp_rdnsquerytype">
-              <option value="">默认 (TXT)</option>
-              <option value="TXT">TXT</option>
-              <option value="NULL">NULL</option>
-            </select>
-          </template>
-        </div>
+      <div class="subtabs">
+        <button
+          v-for="g in groups"
+          :key="g.id"
+          class="subtab"
+          :class="{ active: group === g.id }"
+          @click="group = g.id"
+        >
+          {{ t(g.titleKey) }}
+          <span v-if="isDirty(g)" class="dirty-dot"></span>
+        </button>
       </div>
 
-      <div class="card section">
-        <h3>本地监听</h3>
+      <div v-if="group === 'listen'" class="card section">
+        <h3>{{ t("settings.sectionListen") }}</h3>
         <div class="form-grid">
-          <label>SOCKS5 socks5_listen</label>
+          <label>{{ t("settings.allowLan") }}</label>
+          <label class="check-line">
+            <input type="checkbox" v-model="allowLAN" />
+            <span class="check-note">{{ t("settings.allowLanHint") }}</span>
+          </label>
+          <label>{{ t("settings.socks5Listen") }} <code>socks5_listen</code></label>
           <input v-model="form.socks5_listen" placeholder="127.0.0.1:10808" />
-          <label>HTTP http_listen</label>
+          <label>{{ t("settings.httpListen") }} <code>http_listen</code></label>
           <input v-model="form.http_listen" placeholder="127.0.0.1:8080" />
-          <label>DNS dns_listen</label>
+          <label>{{ t("settings.dnsListen") }} <code>dns_listen</code></label>
           <input v-model="form.dns_listen" placeholder="127.0.0.1:1053" />
-          <label>DoH doh_listen</label>
-          <input v-model="form.doh_listen" placeholder="留空禁用" />
-          <label>DoT dot_listen</label>
-          <input v-model="form.dot_listen" placeholder="留空禁用,如 :853" />
-          <label>IPv6 出站 ipv6</label>
+          <label>{{ t("settings.dohListen") }} <code>doh_listen</code></label>
+          <input v-model="form.doh_listen" :placeholder="t('settings.ph.disabled')" />
+          <label>{{ t("settings.dotListen") }} <code>dot_listen</code></label>
+          <input v-model="form.dot_listen" :placeholder="t('settings.ph.dotPort')" />
+          <label>{{ t("settings.ipv6") }} <code>ipv6</code></label>
           <input type="checkbox" v-model="form.ipv6" />
         </div>
       </div>
 
-      <div class="card section">
-        <h3>DNS 上游</h3>
+      <div v-else-if="group === 'dns'" class="card section">
+        <h3>{{ t("settings.sectionDns") }}</h3>
         <div class="form-grid">
-          <label>直连 DNS direct_dns</label>
+          <label>{{ t("settings.directDns") }} <code>direct_dns</code></label>
           <input v-model="form.direct_dns" placeholder="1.1.1.1:53" />
-          <label>远程 DoH doh_url</label>
+          <label>{{ t("settings.dohUrl") }} <code>doh_url</code></label>
           <input v-model="form.doh_url" placeholder="https://1.1.1.1/dns-query" />
         </div>
       </div>
 
-      <div class="card section">
-        <h3>路由分流</h3>
+      <div v-else-if="group === 'routing'" class="card section">
+        <h3>{{ t("settings.sectionRouting") }}</h3>
         <div class="form-grid">
-          <label>直连域名 direct_domains</label>
-          <textarea v-model="form.direct_domains" class="mini-editor" placeholder="每行一个域名,如 cn.example.com"></textarea>
-          <label>直连网段 direct_cidrs</label>
-          <textarea v-model="form.direct_cidrs" class="mini-editor" placeholder="每行一个 CIDR,如 192.168.0.0/16"></textarea>
-          <label>跳过国家 skip_country</label>
-          <input v-model="form.skip_country" placeholder="CN, US 或 none" />
-          <label>GeoIP 数据库 geoip_file</label>
-          <input v-model="form.geoip_file" placeholder="GeoLite2-Country.mmdb 路径" />
-          <label>国内域名表 china_domains</label>
+          <label>{{ t("settings.directDomains") }} <code>direct_domains</code></label>
+          <textarea v-model="form.direct_domains" class="mini-editor" :placeholder="t('settings.ph.domains')"></textarea>
+          <label>{{ t("settings.directCidrs") }} <code>direct_cidrs</code></label>
+          <textarea v-model="form.direct_cidrs" class="mini-editor" :placeholder="t('settings.ph.cidrs')"></textarea>
+          <label>{{ t("settings.skipCountry") }} <code>skip_country</code></label>
+          <input v-model="form.skip_country" :placeholder="t('settings.ph.skipCountry')" />
+          <label>{{ t("settings.geoipFile") }} <code>geoip_file</code></label>
+          <input v-model="form.geoip_file" :placeholder="t('settings.ph.geoipPath')" />
+          <label>{{ t("settings.chinaDomains") }} <code>china_domains</code></label>
           <input v-model="form.china_domains" />
-          <label>GFW 域名表 gfw_domains</label>
+          <label>{{ t("settings.gfwDomains") }} <code>gfw_domains</code></label>
           <input v-model="form.gfw_domains" />
         </div>
       </div>
 
-      <div class="card section">
-        <h3>认证与 TLS</h3>
+      <div v-else-if="group === 'auth'" class="card section">
+        <h3>{{ t("settings.sectionTls") }}</h3>
         <div class="form-grid">
-          <label>代理用户名 proxy_username</label>
-          <input v-model="form.proxy_username" placeholder="入站认证,留空禁用" />
-          <label>代理密码 proxy_password</label>
+          <label>{{ t("settings.proxyUsername") }} <code>proxy_username</code></label>
+          <input v-model="form.proxy_username" :placeholder="t('settings.ph.authOptional')" />
+          <label>{{ t("settings.proxyPassword") }} <code>proxy_password</code></label>
           <input v-model="form.proxy_password" type="password" />
-          <label>DoT 证书 tls_cert</label>
+          <label>{{ t("settings.tlsCert") }} <code>tls_cert</code></label>
           <input v-model="form.tls_cert" />
-          <label>DoT 私钥 tls_key</label>
+          <label>{{ t("settings.tlsKey") }} <code>tls_key</code></label>
           <input v-model="form.tls_key" />
         </div>
       </div>
 
-      <div class="card section">
-        <h3>API 与统计</h3>
+      <div v-else class="card section">
+        <h3>{{ t("settings.sectionApi") }}</h3>
         <div class="form-grid">
-          <label>API 监听 api_listen</label>
-          <input v-model="form.api_listen" placeholder="留空禁用,如 127.0.0.1:9090" />
-          <label>API Token api_token</label>
-          <input v-model="form.api_token" placeholder="none 表示信任网络下免认证" />
-          <label>只读 Token api_readonly_token</label>
+          <label>{{ t("settings.apiListen") }} <code>api_listen</code></label>
+          <input v-model="form.api_listen" :placeholder="t('settings.ph.apiListen')" />
+          <label>{{ t("settings.apiToken") }} <code>api_token</code></label>
+          <input v-model="form.api_token" :placeholder="t('settings.ph.apiToken')" />
+          <label>{{ t("settings.apiReadonlyToken") }} <code>api_readonly_token</code></label>
           <input v-model="form.api_readonly_token" />
-          <label>内嵌面板 api_dashboard</label>
+          <label>{{ t("settings.apiDashboard") }} <code>api_dashboard</code></label>
           <input type="checkbox" v-model="form.api_dashboard" />
-          <label>pprof api_pprof</label>
+          <label>{{ t("settings.apiPprof") }} <code>api_pprof</code></label>
           <input type="checkbox" v-model="form.api_pprof" />
-          <label>统计文件 stats_file</label>
+          <label>{{ t("settings.statsFile") }} <code>stats_file</code></label>
           <input v-model="form.stats_file" placeholder="stats.json" />
-          <label>历史时长(时) stats_history_hours</label>
+          <label>{{ t("settings.statsHistoryHours") }} <code>stats_history_hours</code></label>
           <input v-model="form.stats_history_hours" type="number" />
-          <label>日志级别 loglevel</label>
+          <label>{{ t("settings.loglevel") }} <code>loglevel</code></label>
           <select v-model="form.loglevel">
             <option v-for="l in loglevels" :key="l" :value="l">{{ l }}</option>
           </select>
@@ -352,12 +379,19 @@ onMounted(load);
     </template>
 
     <template v-else>
-      <textarea v-model="raw" class="editor" spellcheck="false" aria-label="配置内容"></textarea>
+      <textarea
+        v-model="raw"
+        class="editor"
+        spellcheck="false"
+        :aria-label="t('settings.editorLabel')"
+      ></textarea>
     </template>
 
     <div class="actions">
-      <button class="btn primary" @click="save">保存</button>
-      <button class="btn" @click="load">重新加载</button>
+      <button class="btn primary" @click="save">
+        {{ mode === "yaml" ? t("settings.save") : t("settings.saveTab") }}
+      </button>
+      <button class="btn" @click="load">{{ t("settings.reload") }}</button>
       <span v-if="message" class="msg ok">{{ message }}</span>
       <span v-if="error" class="msg err">{{ error }}</span>
     </div>

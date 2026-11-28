@@ -25,6 +25,10 @@ func isElevated() bool {
 	return elevation != 0
 }
 
+// tunNeedsElevation reports that TUN is brought up by relaunching the whole
+// GUI elevated (Windows design).
+func tunNeedsElevation() bool { return true }
+
 // relaunchElevated starts an elevated copy of this exe with --elevated and
 // hands the TUN intent over through the persisted settings. The caller quits
 // afterwards; the new instance sleeps briefly in main so the ports of this

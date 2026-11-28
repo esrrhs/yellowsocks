@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package guiapp
 
@@ -16,6 +16,10 @@ func tunDisable() error { return nil }
 
 func tunIsActive() bool { return false }
 
+func (a *App) bindEngineToPhysical() {}
+
 func tunShutdownPlatform() error { return nil }
 
 func tunSessionStatsLive() string { return "unsupported" }
+
+func recoverTunResidue() {}

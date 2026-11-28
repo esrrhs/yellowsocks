@@ -120,6 +120,13 @@ func tunShutdownPlatform() error      { manager.shutdown(); return nil }
 func tunDisable() error                { return manager.disable() }
 func tunIsActive() bool                { return manager.isActive() }
 
+// bindEngineToPhysical is handled inside the Windows TUN manager, which runs
+// in this process and pins dials while the adapter is up.
+func (a *App) bindEngineToPhysical() {}
+
+// recoverTunResidue restores resolver lists a crashed run left hijacked.
+func recoverTunResidue() { recoverDNSState() }
+
 // tunSessionStatsLive returns live TUN diagnostics for the driver/GUI. It
 // never blocks on mu: a stuck bring-up must not freeze the diagnostics the
 // watchdog and the GUI poll.

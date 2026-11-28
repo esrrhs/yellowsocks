@@ -10,7 +10,13 @@ export namespace guiapp {
 	    dns: string;
 	    spp_server: string;
 	    spp_proto: string;
+	    proxy_mode: string;
 	    error: string;
+	    auto_start_core: boolean;
+	    launch_at_login: boolean;
+	    proxy_guard: boolean;
+	    tun_retrying: boolean;
+	    tun_pending: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new EngineStatus(source);
@@ -27,7 +33,118 @@ export namespace guiapp {
 	        this.dns = source["dns"];
 	        this.spp_server = source["spp_server"];
 	        this.spp_proto = source["spp_proto"];
+	        this.proxy_mode = source["proxy_mode"];
 	        this.error = source["error"];
+	        this.auto_start_core = source["auto_start_core"];
+	        this.launch_at_login = source["launch_at_login"];
+	        this.proxy_guard = source["proxy_guard"];
+	        this.tun_retrying = source["tun_retrying"];
+	        this.tun_pending = source["tun_pending"];
+	    }
+	}
+	export class ProbeItem {
+	    key: string;
+	    target: string;
+	    ok: boolean;
+	    ms: number;
+	    status: number;
+	    detail_key?: string;
+	    detail: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProbeItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.target = source["target"];
+	        this.ok = source["ok"];
+	        this.ms = source["ms"];
+	        this.status = source["status"];
+	        this.detail_key = source["detail_key"];
+	        this.detail = source["detail"];
+	    }
+	}
+	export class ProbeReport {
+	    at: number;
+	    exit_ip: string;
+	    exit_country: string;
+	    exit_city: string;
+	    exit_ip_direct?: string;
+	    exit_country_direct?: string;
+	    exit_city_direct?: string;
+	    items: ProbeItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ProbeReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.at = source["at"];
+	        this.exit_ip = source["exit_ip"];
+	        this.exit_country = source["exit_country"];
+	        this.exit_city = source["exit_city"];
+	        this.exit_ip_direct = source["exit_ip_direct"];
+	        this.exit_country_direct = source["exit_country_direct"];
+	        this.exit_city_direct = source["exit_city_direct"];
+	        this.items = this.convertValues(source["items"], ProbeItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace sppclient {
+	
+	export class NodeStatus {
+	    name: string;
+	    server: string;
+	    proto: string;
+	    priority: number;
+	    bandwidth: number;
+	    rtt_ms: number;
+	    alive: boolean;
+	    active: boolean;
+	    active_conns: number;
+	    real_ok: boolean;
+	    real_ms: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NodeStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.server = source["server"];
+	        this.proto = source["proto"];
+	        this.priority = source["priority"];
+	        this.bandwidth = source["bandwidth"];
+	        this.rtt_ms = source["rtt_ms"];
+	        this.alive = source["alive"];
+	        this.active = source["active"];
+	        this.active_conns = source["active_conns"];
+	        this.real_ok = source["real_ok"];
+	        this.real_ms = source["real_ms"];
 	    }
 	}
 
@@ -60,6 +177,8 @@ export namespace stats {
 	    conns: number;
 	    direct_conns: number;
 	    proxy_conns: number;
+	    direct_bytes: number;
+	    proxy_bytes: number;
 	    errors: number;
 	    last_seen: number;
 	
@@ -75,6 +194,8 @@ export namespace stats {
 	        this.conns = source["conns"];
 	        this.direct_conns = source["direct_conns"];
 	        this.proxy_conns = source["proxy_conns"];
+	        this.direct_bytes = source["direct_bytes"];
+	        this.proxy_bytes = source["proxy_bytes"];
 	        this.errors = source["errors"];
 	        this.last_seen = source["last_seen"];
 	    }
@@ -148,6 +269,10 @@ export namespace stats {
 	    totals: Counters;
 	    direct: Counters;
 	    proxy: Counters;
+	    peak_up: number;
+	    peak_down: number;
+	    max_conns: number;
+	    active_sec: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new LifetimeStats(source);
@@ -158,6 +283,10 @@ export namespace stats {
 	        this.totals = this.convertValues(source["totals"], Counters);
 	        this.direct = this.convertValues(source["direct"], Counters);
 	        this.proxy = this.convertValues(source["proxy"], Counters);
+	        this.peak_up = source["peak_up"];
+	        this.peak_down = source["peak_down"];
+	        this.max_conns = source["max_conns"];
+	        this.active_sec = source["active_sec"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -201,6 +330,10 @@ export namespace stats {
 	export class Rate {
 	    upload_bps: number;
 	    download_bps: number;
+	    direct_upload_bps: number;
+	    direct_download_bps: number;
+	    proxy_upload_bps: number;
+	    proxy_download_bps: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Rate(source);
@@ -210,6 +343,10 @@ export namespace stats {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.upload_bps = source["upload_bps"];
 	        this.download_bps = source["download_bps"];
+	        this.direct_upload_bps = source["direct_upload_bps"];
+	        this.direct_download_bps = source["direct_download_bps"];
+	        this.proxy_upload_bps = source["proxy_upload_bps"];
+	        this.proxy_download_bps = source["proxy_download_bps"];
 	    }
 	}
 	export class Overview {
@@ -217,6 +354,8 @@ export namespace stats {
 	    start_time: number;
 	    uptime_seconds: number;
 	    active_conns: number;
+	    active_direct: number;
+	    active_proxy: number;
 	    totals: Counters;
 	    direct: Counters;
 	    proxy: Counters;
@@ -239,6 +378,8 @@ export namespace stats {
 	        this.start_time = source["start_time"];
 	        this.uptime_seconds = source["uptime_seconds"];
 	        this.active_conns = source["active_conns"];
+	        this.active_direct = source["active_direct"];
+	        this.active_proxy = source["active_proxy"];
 	        this.totals = this.convertValues(source["totals"], Counters);
 	        this.direct = this.convertValues(source["direct"], Counters);
 	        this.proxy = this.convertValues(source["proxy"], Counters);
@@ -269,6 +410,44 @@ export namespace stats {
 		    }
 		    return a;
 		}
+	}
+	export class ProcessStat {
+	    name: string;
+	    icon?: string;
+	    upload_bytes: number;
+	    download_bytes: number;
+	    conns: number;
+	    direct_bytes: number;
+	    proxy_bytes: number;
+	    last_seen: number;
+	    upload_bps: number;
+	    download_bps: number;
+	    direct_upload_bps: number;
+	    direct_download_bps: number;
+	    proxy_upload_bps: number;
+	    proxy_download_bps: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProcessStat(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.icon = source["icon"];
+	        this.upload_bytes = source["upload_bytes"];
+	        this.download_bytes = source["download_bytes"];
+	        this.conns = source["conns"];
+	        this.direct_bytes = source["direct_bytes"];
+	        this.proxy_bytes = source["proxy_bytes"];
+	        this.last_seen = source["last_seen"];
+	        this.upload_bps = source["upload_bps"];
+	        this.download_bps = source["download_bps"];
+	        this.direct_upload_bps = source["direct_upload_bps"];
+	        this.direct_download_bps = source["direct_download_bps"];
+	        this.proxy_upload_bps = source["proxy_upload_bps"];
+	        this.proxy_download_bps = source["proxy_download_bps"];
+	    }
 	}
 	
 	export class SeriesPoint {
@@ -308,9 +487,12 @@ export namespace stats {
 	    proto: string;
 	    client: string;
 	    host: string;
+	    domain?: string;
 	    port: number;
 	    decision: string;
 	    node: string;
+	    process_name?: string;
+	    process_icon?: string;
 	    start: number;
 	    age_ms: number;
 	    upload_bytes: number;
@@ -328,9 +510,12 @@ export namespace stats {
 	        this.proto = source["proto"];
 	        this.client = source["client"];
 	        this.host = source["host"];
+	        this.domain = source["domain"];
 	        this.port = source["port"];
 	        this.decision = source["decision"];
 	        this.node = source["node"];
+	        this.process_name = source["process_name"];
+	        this.process_icon = source["process_icon"];
 	        this.start = source["start"];
 	        this.age_ms = source["age_ms"];
 	        this.upload_bytes = source["upload_bytes"];

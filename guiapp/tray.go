@@ -38,7 +38,16 @@ var (
 func runTray(a *App) {
 	stop := make(chan struct{})
 	trayStarted.Store(true)
-	systray.Run(func() {
+	trayRun(func() {
+		trayStart(a, stop)
+	}, func() { close(stop) })
+	close(trayExited)
+}
+
+// trayStart builds the menu and starts the refresh ticker. It runs once the
+// platform tray backend is ready.
+func trayStart(a *App, stop chan struct{}) {
+	{
 		systray.SetIcon(trayIcon())
 		systray.SetTooltip("YellowSocks")
 
@@ -137,8 +146,7 @@ func runTray(a *App) {
 		}()
 
 		go watchTrayLoop(stop)
-	}, func() { close(stop) })
-	close(trayExited)
+	}
 }
 
 // trayMenu groups the items refreshTray rewrites. One value instead of a
@@ -324,6 +332,8 @@ func showMainWindow(a *App) {
 		wailsruntime.WindowSetAlwaysOnTop(ctx, true)
 		wailsruntime.WindowSetAlwaysOnTop(ctx, false)
 	})
+	// Accessory apps are not activated by WindowShow alone.
+	step("activate", activateWindowApp)
 }
 
 // trayIcon returns icon bytes in the format the platform expects: Windows
@@ -355,6 +365,12 @@ func icoFromPNG(png []byte) []byte {
 // really exits. Quit is asynchronous, so the caller waits for the loop to
 // finish (bounded) before Shutdown returns and the process goes away.
 func systrayQuit() {
+	// On macOS the status item is owned by the process and disappears with it;
+	// systray.Quit would call NSApp terminate from inside the shutdown path,
+	// re-entering the termination Wails is already running.
+	if goruntime.GOOS == "darwin" {
+		return
+	}
 	systray.Quit()
 	if !trayStarted.Load() {
 		return
