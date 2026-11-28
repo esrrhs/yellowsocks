@@ -456,14 +456,6 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 		}
 		relayStreams(tunnelConn, targetConn, s.cfg.IdleTimeout, sess, domainLearner(s.cfg.DNS, targetHost))
 	} else {
-		// Upstream SPP server cannot route IPv6
-		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) {
-			loggo.Warn("[HTTP Proxy] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); returning 502 Bad Gateway", targetAddr)
-			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
-			_, _ = clientConn.Write([]byte(http502))
-			return
-		}
-
 		// Forward via the chosen upstream node
 		var sppAddr string
 		var nodeUser, nodePass, nodeName string
@@ -479,6 +471,14 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 		}
 		if nodeName != "" {
 			sess.SetNode(nodeName)
+		}
+
+		// SPP channels cannot route IPv6; a plain SOCKS5 node can (ATYP 0x04).
+		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) && !canForwardIPv6(s.cfg.Upstream, nodeName) {
+			loggo.Warn("[HTTP Proxy] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); returning 502 Bad Gateway", targetAddr)
+			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+			_, _ = clientConn.Write([]byte(http502))
+			return
 		}
 
 		if sppAddr == "" {
@@ -599,14 +599,6 @@ func (s *HTTPServer) handleStandardHTTP(clientConn net.Conn, br *bufio.Reader, m
 			sess.Fail(fmt.Errorf("direct dial %s: %w", targetAddr, err))
 		}
 	} else {
-		// Upstream SPP server cannot route IPv6
-		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) {
-			loggo.Warn("[HTTP Proxy] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); returning 502 Bad Gateway", targetAddr)
-			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
-			_, _ = clientConn.Write([]byte(http502))
-			return
-		}
-
 		var sppAddr string
 		var nodeUser, nodePass, nodeName string
 		var release func()
@@ -622,6 +614,14 @@ func (s *HTTPServer) handleStandardHTTP(clientConn net.Conn, br *bufio.Reader, m
 		if nodeName != "" {
 			sess.SetNode(nodeName)
 			proxyNodeName = nodeName
+		}
+
+		// SPP channels cannot route IPv6; a plain SOCKS5 node can (ATYP 0x04).
+		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) && !canForwardIPv6(s.cfg.Upstream, nodeName) {
+			loggo.Warn("[HTTP Proxy] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); returning 502 Bad Gateway", targetAddr)
+			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+			_, _ = clientConn.Write([]byte(http502))
+			return
 		}
 
 		if sppAddr == "" {

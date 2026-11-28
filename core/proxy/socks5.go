@@ -351,15 +351,6 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		}
 		relayStreams(clientConn, outConn, s.cfg.IdleTimeout, sess, domainLearner(s.cfg.DNS, targetHost))
 	} else {
-		// Upstream SPP server cannot route IPv6 (no IPv6 connectivity).
-		// When clients send IPv6 literals, reject with Network Unreachable (0x03)
-		// so clients/Happy Eyeballs immediately failover to IPv4.
-		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) {
-			loggo.Warn("[SOCKS5] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); replying Network Unreachable (0x03)", targetAddr)
-			_ = network.Sock5SendConnectReply(clientConn, 0x03, "0.0.0.0:0")
-			return
-		}
-
 		// Forward via the chosen upstream node
 		var sppAddr string
 		var nodeUser, nodePass, nodeName string
@@ -375,6 +366,16 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		}
 		if nodeName != "" {
 			sess.SetNode(nodeName)
+		}
+
+		// An SPP channel cannot route IPv6; reject those literals with Network
+		// Unreachable (0x03) so clients fail over to IPv4 immediately. A plain
+		// SOCKS5 node forwards the address as ATYP 0x04 and is not gated by
+		// this setting.
+		if !s.cfg.EnableIPv6 && isIPv6Literal(targetHost) && !canForwardIPv6(s.cfg.Upstream, nodeName) {
+			loggo.Warn("[SOCKS5] Target is IPv6 literal %s, but IPv6 disabled (ipv6: false); replying Network Unreachable (0x03)", targetAddr)
+			_ = network.Sock5SendConnectReply(clientConn, 0x03, "0.0.0.0:0")
+			return
 		}
 
 		if sppAddr == "" {

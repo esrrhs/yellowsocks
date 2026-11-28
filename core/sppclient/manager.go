@@ -952,6 +952,18 @@ func (m *Manager) ActiveNodeName() string {
 	return m.nodes[idx].Name
 }
 
+// SupportsIPv6 reports whether the named node can carry an IPv6 destination.
+// A plain SOCKS5 node forwards the address as-is (RFC 1928 ATYP 0x04); SPP
+// channels are IPv4-only.
+func (m *Manager) SupportsIPv6(nodeName string) bool {
+	for _, n := range m.nodes {
+		if n != nil && n.Name == nodeName {
+			return n.IsSocks5()
+		}
+	}
+	return false
+}
+
 // NodeStatus is a node's identity, priority, bandwidth, RTT and liveness.
 type NodeStatus struct {
 	Name        string `json:"name"`
