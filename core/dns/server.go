@@ -78,9 +78,9 @@ type Server struct {
 	fakeIPMu       sync.Mutex
 	fakeIPNet      *net.IPNet
 	fakeIPBase     net.IP
-	fakeIPCount    uint64 // total addresses in the range
-	fakeIPOffset   uint64 // first assignable index (skips the low reserved block)
-	fakeIPNext     uint64 // next index to allocate, relative to fakeIPOffset
+	fakeIPCount    uint64   // total addresses in the range
+	fakeIPOffset   uint64   // first assignable index (skips the low reserved block)
+	fakeIPNext     uint64   // next index to allocate, relative to fakeIPOffset
 	domainToFakeIP sync.Map // domain -> assigned fake IP string
 }
 
@@ -105,7 +105,7 @@ type Config struct {
 	DirectDNS     string // direct domestic/local DNS, e.g. 1.1.1.1:53 or 8.8.8.8:53
 	Socks5Addr    string // upstream proxy socks5 address
 	Router        *router.Router
-	EnableIPv6    bool // answer AAAA for proxied domains; off returns empty AAAA
+	EnableIPv6    bool // answer AAAA for proxied domains (and direct ones outside TUN); off returns empty AAAA
 	// Stats counts queries, cache hits and failures. Nil disables accounting.
 	Stats *stats.Collector
 }
@@ -570,7 +570,18 @@ func (s *Server) resolve(r *dns.Msg, viaTCP bool) (*dns.Msg, error) {
 	}
 
 	if resp == nil {
+		// The TUN adapters only take over IPv4 (two half-routes), so with IPv6
+		// disabled a real AAAA — including one for a direct domain, which the
+		// plain-proxy path deliberately passes through — would make the client
+		// connect over IPv6 straight out of the physical NIC. That traffic is
+		// neither proxied nor counted: the dashboard reads near zero while the
+		// download runs at full speed. Answer AAAA empty in TUN mode so the
+		// client falls back to the A record, which the tunnel does capture.
+		tunIPv6Leak := !s.enableIPv6 && s.tunMode.Load() && q.Qtype == dns.TypeAAAA
 		switch {
+		case tunIPv6Leak:
+			upstream = "synthetic"
+			resp = emptyReply(r)
 		case isDirect:
 			upstream = "direct"
 			resp, err = s.resolveDirect(r, viaTCP)

@@ -392,12 +392,15 @@ func TestAAAAEmptyWhenIPv6Disabled(t *testing.T) {
 	}
 }
 
-func TestAAAAFromDirectDNS(t *testing.T) {
+// startAAAAStub runs a fake direct DNS that answers every AAAA query with
+// 2001:db8::53. The caller closes it.
+func startAAAAStub(t *testing.T) net.PacketConn {
+	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pc.Close()
+	t.Cleanup(func() { _ = pc.Close() })
 	go func() {
 		buf := make([]byte, 1500)
 		for {
@@ -425,6 +428,11 @@ func TestAAAAFromDirectDNS(t *testing.T) {
 			_, _ = pc.WriteTo(packed, addr)
 		}
 	}()
+	return pc
+}
+
+func TestAAAAFromDirectDNS(t *testing.T) {
+	pc := startAAAAStub(t)
 
 	rt := router.NewRouter()
 	defer rt.Close()
@@ -451,6 +459,48 @@ func TestAAAAFromDirectDNS(t *testing.T) {
 	}
 	if host, ok := s.LookupDomainByIP("2001:db8:0:0:0:0:0:53"); !ok || host != "v6.example" {
 		t.Fatalf("reverse IPv6 lookup: %q %v", host, ok)
+	}
+}
+
+func TestAAAAEmptyForDirectDomainInTUN(t *testing.T) {
+	// The TUN adapters only capture IPv4. With IPv6 disabled a direct AAAA
+	// answer would let the client bypass the tunnel entirely, so the resolver
+	// must answer it empty in TUN mode (the plain-proxy path still passes the
+	// direct AAAA through: see TestAAAAFromDirectDNS).
+	pc := startAAAAStub(t)
+
+	rt := router.NewRouter()
+	defer rt.Close()
+	rt.AddDirectDomain("v6.example")
+	s, err := NewServer(Config{
+		ListenAddr: "127.0.0.1:0",
+		DirectDNS:  pc.LocalAddr().String(),
+		DoHURL:     "http://127.0.0.1:1/dns-query",
+		Router:     rt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableTUN(""); err != nil {
+		t.Fatalf("EnableTUN: %v", err)
+	}
+
+	q := new(dns.Msg)
+	q.SetQuestion("v6.example.", dns.TypeAAAA)
+	resp, err := s.ResolveMsg(q)
+	if err != nil {
+		t.Fatalf("AAAA resolve: %v", err)
+	}
+	if len(resp.Answer) != 0 {
+		t.Fatalf("expected empty AAAA for a direct domain in TUN mode, got %v", resp.Answer)
+	}
+
+	// The A query still follows the direct path, so the client falls back to
+	// IPv4 without losing the domain.
+	a := new(dns.Msg)
+	a.SetQuestion("v6.example.", dns.TypeA)
+	if _, err := s.ResolveMsg(a); err != nil {
+		t.Fatalf("A resolve: %v", err)
 	}
 }
 
