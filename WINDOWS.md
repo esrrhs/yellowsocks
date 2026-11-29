@@ -234,9 +234,12 @@ the window reads — it cannot disagree with the window:
   pair exits together instead of the guard resurrecting the app.
 - The icon is removed on exit; if Windows leaves a ghost behind (it disappears
   when the pointer crosses it), that is Explorer's icon cache, not a running
-  app. A tray health watchdog pings the tray's message loop every 5 s; if it
-  stops answering for more than a few seconds it writes the goroutine stacks
-  to `tray-hang-*.log` so the hang can be diagnosed.
+  app. A tray health watchdog pings the tray's message loop every 5 s, asks
+  the shell whether the icon slot still exists and re-adds the icon when the
+  shell dropped it (a logon-time race: the registration can happen before
+  Explorer owns the taskbar), and writes the goroutine stacks to
+  `tray-hang-*.log` if the loop itself stops answering. A tray window that
+  never appears at all is caught by the self-check below.
 
 ## System proxy
 
@@ -330,6 +333,29 @@ processes land in the same directory; nothing is written to the registry
 except the opt-in launch-at-login task and the system proxy keys described
 above.
 
+### Self-check and automatic restart
+
+The guard only sees a process that is gone. A wedged one it cannot see, so the
+app checks itself every 10 seconds while it runs:
+
+- the window content sends a heartbeat every 5 seconds — a *visible* window
+  that stays silent for a minute is a wedged WebView, which is what "the page
+  stopped updating" looks like from the inside;
+- the main window thread and the tray loop must answer a `WM_NULL` probe;
+  silence means a blocked message loop (the icon stays on screen, clicks go
+  nowhere).
+
+Trouble has to persist over four consecutive rounds before anything happens (a
+little over 40 seconds for the thread probes, around 90 seconds for a silent
+window). A round where the check goroutine itself was not scheduled on time — a
+sleeping or thrashing machine — resets the count instead of counting as
+trouble, so suspension is never mistaken for a hang. When the check fires, the
+app writes `restart.request`: the same handover an update uses, so the guard
+stays up and the replacement waits for a clean teardown. Attempts are journaled
+to `selfcheck-restarts.log`; after 3 restarts within 15 minutes the app stops
+restarting itself and says so in the log, so a broken installation cannot
+boot-loop.
+
 ## Data files and logs
 
 Everything lives in the data directory (next to the exe, or
@@ -344,6 +370,7 @@ Everything lives in the data directory (next to the exe, or
 | `yellowsocks-gui.stderr` | Raw tun2socks output (flow-level debug lines). |
 | `tun-dns-state.json` | DNS take-over journal; transient, crash recovery only. |
 | `instance.state` | Current instance id for the watchdog pair. |
+| `selfcheck-restarts.log` | Timestamps of recent self-check restarts; keeps a wedged installation out of a boot loop. |
 | `tray-hang-*.log` | Goroutine dump written by the tray watchdog if the tray stops answering. |
 
 ## Statistics API and dashboard

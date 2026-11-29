@@ -98,6 +98,10 @@ export function GetVersion() {
   return window['go']['guiapp']['App']['GetVersion']();
 }
 
+export function Ping() {
+  return window['go']['guiapp']['App']['Ping']();
+}
+
 export function ResetLifetimeStats() {
   return window['go']['guiapp']['App']['ResetLifetimeStats']();
 }
@@ -124,6 +128,10 @@ export function SetProxyGuard(arg1) {
 
 export function SetProxyMode(arg1) {
   return window['go']['guiapp']['App']['SetProxyMode'](arg1);
+}
+
+export function SetStartHidden(arg1) {
+  return window['go']['guiapp']['App']['SetStartHidden'](arg1);
 }
 
 export function SetSystemProxy(arg1) {

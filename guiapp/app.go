@@ -177,6 +177,9 @@ type App struct {
 	// tray tooltip.
 	probeKick chan struct{}
 	probing   atomic.Bool
+	// uiHeartbeat is the unix-nano stamp of the last Ping from the window
+	// content; the self-check reads it to notice a wedged WebView.
+	uiHeartbeat atomic.Int64
 	lastProbe atomic.Pointer[ProbeReport]
 
 	// Closed once Shutdown has torn TUN and the engine down. The TUN handover
@@ -274,6 +277,11 @@ func (a *App) Startup(ctx context.Context) {
 	// Catch-up attribution for connections whose process row was not ready
 	// (or was ambiguous) when they were accepted.
 	go a.processAttributionLoop()
+	// Health self-check: a wedged window or tray thread cannot be deferred to
+	// the user, so sustained trouble restarts the app through the ordinary
+	// handover.
+	a.uiHeartbeat.Store(time.Now().UnixNano())
+	go a.healthSelfCheckLoop()
 	// TUN mode needs the engine running; the boot flag alone is not enough.
 	wantEngine := st.AutoStartCore || st.TunMode
 	if wantEngine {

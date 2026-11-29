@@ -7,7 +7,7 @@ import Logs from "./views/Logs.vue";
 import Stats from "./views/Stats.vue";
 import Settings from "./views/Settings.vue";
 import About from "./views/About.vue";
-import { GetLanguage, SetLanguage, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
+import { GetLanguage, Ping, SetLanguage, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { locale, setLocale, t, type Locale, type MsgKey } from "./i18n";
 
@@ -141,8 +141,18 @@ watch(locale, (l) => {
 // right theme or a light-theme user sees a dark flash on every launch.
 applyTheme();
 
+let heartbeat: number | undefined;
+
 onMounted(async () => {
   mq.addEventListener("change", applyTheme);
+  // Heartbeat for the app's health self-check: a visible window that stops
+  // beating is a wedged WebView, and the Go side restarts the app instead of
+  // leaving a stale page on screen. Hidden windows are throttled by the
+  // renderer and are not judged.
+  void Ping().catch(() => {});
+  heartbeat = window.setInterval(() => {
+    void Ping().catch(() => {});
+  }, 5000);
   EventsOn("engine:status", (st: { running?: boolean }) => {
     engRunning.value = !!st.running;
     engBusy.value = false;
@@ -157,6 +167,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   mq.removeEventListener("change", applyTheme);
+  window.clearInterval(heartbeat);
 });
 </script>
 
