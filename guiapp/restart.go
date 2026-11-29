@@ -90,16 +90,30 @@ func (a *App) restartForUpgrade() {
 // armForcedExit guarantees the process goes away even if teardown hangs. The
 // successor is already blocking on the instance claim by then, and two copies
 // fighting over routes is worse than an abrupt exit.
+//
+// The graceful branch is not an exit: Shutdown finishing only means the state
+// is down, while the process itself can still be stuck unwinding Wails and the
+// WebView — the old copy lived a full minute after "tray icon removed", and
+// the replacement waits for its predecessor to disappear. So both branches end
+// in a hard terminate, and the log line is written with a cap: the same stall
+// can freeze the logger too.
 func (a *App) armForcedExit(reason string) {
 	go func() {
 		select {
 		case <-a.shutdownDone:
-			// Graceful path finished; main unwinds on its own.
-			return
+			time.Sleep(3 * time.Second)
 		case <-time.After(20 * time.Second):
-			loggo.Warn("[GUI] %s: teardown did not finish in time; exiting anyway", reason)
-			os.Exit(0)
 		}
+		logged := make(chan struct{})
+		go func() {
+			loggo.Warn("[GUI] %s: forcing exit (teardown finished or timed out)", reason)
+			close(logged)
+		}()
+		select {
+		case <-logged:
+		case <-time.After(time.Second):
+		}
+		forceExitProcess(0)
 	}()
 }
 
