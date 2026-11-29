@@ -25,6 +25,10 @@ var appIconPNG []byte
 var (
 	trayStarted atomic.Bool
 	trayExited  = make(chan struct{})
+	// trayArmedAt is when runTray began; the self-check uses it to give the
+	// systray library a grace period before a missing tray window counts as
+	// a failure.
+	trayArmedAt atomic.Int64
 )
 
 // runTray populates and serves the system tray menu. It runs in its own
@@ -38,6 +42,7 @@ var (
 func runTray(a *App) {
 	stop := make(chan struct{})
 	trayStarted.Store(true)
+	trayArmedAt.Store(time.Now().UnixNano())
 	trayRun(func() {
 		trayStart(a, stop)
 	}, func() { close(stop) })
