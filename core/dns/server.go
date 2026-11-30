@@ -82,6 +82,11 @@ type Server struct {
 	fakeIPOffset   uint64   // first assignable index (skips the low reserved block)
 	fakeIPNext     uint64   // next index to allocate, relative to fakeIPOffset
 	domainToFakeIP sync.Map // domain -> assigned fake IP string
+
+	// dohWarnUnix rate-limits the "DoH failed" warning. Every query logs at
+	// debug, but a broken upstream plus a retrying client must not produce a
+	// warning line per lookup (that runaway filled tens of gigabytes of log).
+	dohWarnUnix atomic.Int64
 }
 
 // maxDNSMessageSize is the largest DNS wire message (RFC 1035: a 2-octet
@@ -599,7 +604,7 @@ func (s *Server) resolve(r *dns.Msg, viaTCP bool) (*dns.Msg, error) {
 		default:
 			resp, err = s.resolveDoH(r)
 			if err != nil {
-				loggo.Warn("[DNS] DoH failed for %s, falling back to direct DNS: %v", qName, err)
+				s.warnDoHFallback(qName, err)
 				upstream = "direct"
 				resp, err = s.resolveDirect(r, viaTCP)
 			}
@@ -667,6 +672,20 @@ func responseMatchesQuery(req, resp *dns.Msg) bool {
 		}
 	}
 	return true
+}
+
+// warnDoHFallback keeps a failing DoH upstream visible without letting a
+// retry loop turn one broken resolver into a flood of warnings. At most one
+// warning every 30s; the rest stay at debug level.
+func (s *Server) warnDoHFallback(qName string, err error) {
+	const every = int64(30 * time.Second)
+	now := time.Now().UnixNano()
+	last := s.dohWarnUnix.Load()
+	if now-last >= every && s.dohWarnUnix.CompareAndSwap(last, now) {
+		loggo.Warn("[DNS] DoH failed for %s, falling back to direct DNS: %v", qName, err)
+		return
+	}
+	loggo.Debug("[DNS] DoH failed for %s, falling back to direct DNS: %v", qName, err)
 }
 
 func (s *Server) resolveDirect(r *dns.Msg, viaTCP bool) (*dns.Msg, error) {

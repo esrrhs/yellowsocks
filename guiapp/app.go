@@ -859,10 +859,23 @@ func (a *App) tunHealthLoop() {
 		a.mu.Lock()
 		a.tunActive = false
 		a.tunErr = "watchdog rollback: the privileged adapter went away"
+		wantedProxy, running := a.sysProxyWanted, a.running
 		a.mu.Unlock()
 		a.disableTUNDNS()
 		a.emitStatus()
 		loggo.Error("[GUI] TUN adapter disappeared (helper watchdog rollback)")
+		// The adapter was withdrawn without a user action, and bringing TUN up
+		// had withdrawn the system proxy. Leaving both off would send all
+		// traffic direct with no visible reason — the machine simply stops
+		// proxying. Restore the registered intent first, then let the retry
+		// ladder rebuild the adapter; a successful rebuild withdraws the
+		// system proxy again.
+		if wantedProxy && running {
+			if err := a.SetSystemProxy(true); err != nil {
+				loggo.Warn("[GUI] restore system proxy after TUN rollback: %s", err.Error())
+			}
+		}
+		a.scheduleTunRetry("watchdog rollback")
 		return
 	}
 }

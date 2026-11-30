@@ -308,7 +308,7 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 	// engine resolver (smart split + fake-ip) instead of being relayed, so a
 	// truncated-response TCP retry never leaks to a public resolver/upstream.
 	if s.cfg.DNS != nil && s.cfg.DNS.TUNActive() && targetPort == 53 {
-		loggo.Info("[SOCKS5] TCP/53 hijack: answering in-process for %s", targetHost)
+		loggo.Debug("[SOCKS5] TCP/53 hijack: answering in-process for %s", targetHost)
 		_ = network.Sock5SendConnectReply(clientConn, 0x00, "0.0.0.0:0")
 		_ = s.cfg.DNS.ServeConn(clientConn)
 		return
@@ -580,7 +580,10 @@ func (s *Socks5Server) answerDNSDatagram(payload []byte, srcHost string, srcPort
 	if out == nil {
 		loggo.Warn("[SOCKS5] UDP/53 hijack: ResolvePayload returned nil for %s:%d", srcHost, srcPort)
 	} else {
-		loggo.Info("[SOCKS5] UDP/53 hijack: answered %d bytes for %s:%d", len(out), srcHost, srcPort)
+		// Per-query at debug level: with the system resolver pointed at the
+		// tunnel this fires for every lookup, and a client retry loop used to
+		// turn it into gigabytes of INFO log per day.
+		loggo.Debug("[SOCKS5] UDP/53 hijack: answered %d bytes for %s:%d", len(out), srcHost, srcPort)
 	}
 	if out == nil || closed.Load() {
 		return

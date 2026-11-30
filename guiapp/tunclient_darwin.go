@@ -28,7 +28,7 @@ const (
 	tunHelperSocket    = "/var/run/yellowsocks-tun.sock"
 	tunHelperInstall   = "/Library/PrivilegedHelperTools/" + tunHelperLabel
 	tunHelperPlist     = "/Library/LaunchDaemons/" + tunHelperLabel + ".plist"
-	tunHelperVersion   = "7"
+	tunHelperVersion   = "8"
 	tunHelperCallLimit = 60 * time.Second
 )
 
@@ -37,6 +37,11 @@ type tunHelperRequest struct {
 	Socks5    string   `json:"socks5,omitempty"`
 	DNS       string   `json:"dns,omitempty"`
 	Upstreams []string `json:"upstreams,omitempty"`
+	// System proxy, for Cmd "sysproxy". networksetup needs root, so the GUI
+	// cannot apply it itself.
+	ProxyOn   bool `json:"proxy_on,omitempty"`
+	HTTPPort  int  `json:"http_port,omitempty"`
+	SocksPort int  `json:"socks_port,omitempty"`
 }
 
 type tunHelperReply struct {
@@ -375,6 +380,8 @@ func handleTunHelperRequest(req tunHelperRequest) tunHelperReply {
 		}))
 	case "disable":
 		return reply(hostTunDisable())
+	case "sysproxy":
+		return reply(hostApplySystemProxy(req.ProxyOn, req.HTTPPort, req.SocksPort))
 	default:
 		return reply(fmt.Errorf("unknown command %q", req.Cmd))
 	}
