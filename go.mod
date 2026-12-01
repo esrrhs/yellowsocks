@@ -3,8 +3,8 @@ module github.com/esrrhs/yellowsocks
 go 1.27.3
 
 require (
-	github.com/esrrhs/gohome v0.0.0-20261117234107-9a6d0fe6c6a2
-	github.com/esrrhs/pingtunnel v0.0.0-20261117234207-6532e543f49f
+	github.com/esrrhs/gohome v0.0.0-20261130014555-2b0ce313ea7f
+	github.com/esrrhs/pingtunnel v0.0.0-20261127024349-5157c4ed976c
 	github.com/esrrhs/spp v0.15.1-0.20261117234239-7584e1843761
 	github.com/miekg/dns v1.1.73
 	golang.org/x/net v0.63.0
@@ -16,14 +16,14 @@ require (
 	github.com/OneOfOne/xxhash v1.2.8 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/klauspost/compress v1.20.4 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/klauspost/reedsolomon v1.14.2 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/oschwald/geoip2-golang v1.13.0 // indirect
 	github.com/oschwald/maxminddb-golang v1.13.1 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	github.com/quic-go/quic-go v0.65.0 // indirect
+	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	github.com/templexxx/cpufeat v0.0.0-20180724012125-cef66df7f161 // indirect
 	github.com/templexxx/xor v0.0.0-20191217153810-f85b25db303b // indirect
