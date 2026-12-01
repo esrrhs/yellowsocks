@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	goruntime "runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,7 +62,7 @@ func trayStart(a *App, stop chan struct{}) {
 		// rewrites them once a second, which is also how a language switch in
 		// the window reaches the menu without the menu being rebuilt.
 		lang := a.GetLanguage()
-		m := &trayMenu{}
+		m := newTrayMenu()
 
 		// Status lines: disabled items used as read-only text. Two of them
 		// keep the icon useful without opening the window.
@@ -170,6 +171,72 @@ type trayMenu struct {
 	global   *systray.MenuItem
 	direct   *systray.MenuItem
 	quit     *systray.MenuItem
+
+	// mu serialises refreshTray: the ticker and one goroutine per click all
+	// call it, and the systray library's menu updates are neither safe to
+	// interleave with each other nor with a menu that is currently tracked.
+	mu sync.Mutex
+	// The four maps remember what the native menu was last told, so a tick
+	// that changes nothing writes nothing: every setter call ends inside a
+	// synchronous cross-thread Win32 call, and running those every second for
+	// hours is what turned a slow menu into a wedged one.
+	titles  map[*systray.MenuItem]string
+	checked map[*systray.MenuItem]bool
+	enabled map[*systray.MenuItem]bool
+	tooltip string
+	// tooltipSet distinguishes "never applied" from "applied the empty string".
+	tooltipSet bool
+}
+
+func newTrayMenu() *trayMenu {
+	return &trayMenu{
+		titles:  make(map[*systray.MenuItem]string),
+		checked: make(map[*systray.MenuItem]bool),
+		enabled: make(map[*systray.MenuItem]bool),
+	}
+}
+
+// setTitle and friends apply a value only when it differs from the one last
+// applied. The cache is written after the call, so a panic mid-update leaves
+// the next tick free to retry.
+func (m *trayMenu) setTitle(item *systray.MenuItem, text string) {
+	if m.titles[item] == text {
+		return
+	}
+	item.SetTitle(text)
+	m.titles[item] = text
+}
+
+func (m *trayMenu) setChecked(item *systray.MenuItem, on bool) {
+	if prev, ok := m.checked[item]; ok && prev == on {
+		return
+	}
+	if on {
+		item.Check()
+	} else {
+		item.Uncheck()
+	}
+	m.checked[item] = on
+}
+
+func (m *trayMenu) setEnabled(item *systray.MenuItem, on bool) {
+	if prev, ok := m.enabled[item]; ok && prev == on {
+		return
+	}
+	if on {
+		item.Enable()
+	} else {
+		item.Disable()
+	}
+	m.enabled[item] = on
+}
+
+func (m *trayMenu) setTooltip(text string) {
+	if m.tooltipSet && m.tooltip == text {
+		return
+	}
+	systray.SetTooltip(text)
+	m.tooltip, m.tooltipSet = text, true
 }
 
 // setModeFromTray applies a mode and moves the checkmark, reading the mode back
@@ -180,33 +247,29 @@ func setModeFromTray(a *App, mode string, m *trayMenu) {
 		if err := a.SetProxyMode(mode); err != nil {
 			return
 		}
-		applyModeChecks(a.GetProxyMode(), m)
+		m.mu.Lock()
+		// The click lands while the menu is still tracked; touching it now is
+		// exactly the blocked call the refresh guard exists for. The ticker
+		// applies the checkmark within the second.
+		if !trayMenuOpen() {
+			applyModeChecks(a.GetProxyMode(), m)
+		}
+		m.mu.Unlock()
 	}()
 }
 
 func applyModeChecks(mode string, m *trayMenu) {
-	if mode == "global" {
-		m.global.Check()
-	} else {
-		m.global.Uncheck()
-	}
-	if mode == "direct" {
-		m.direct.Check()
-	} else {
-		m.direct.Uncheck()
-	}
-	if mode == "rule" {
-		m.rule.Check()
-	} else {
-		m.rule.Uncheck()
-	}
+	m.setChecked(m.global, mode == "global")
+	m.setChecked(m.direct, mode == "direct")
+	m.setChecked(m.rule, mode == "rule")
 }
 
 // refreshTray pulls one snapshot and rewrites the menu titles. Everything is
 // read through the App methods, so the tray cannot drift from the window --
 // language included: the titles are re-rendered from the catalogue on every
 // tick, so switching the language in the window changes the menu within a
-// second without restarting anything.
+// second without restarting anything. Only values that changed reach the
+// native menu (see trayMenu.mu and the setters); an idle tick costs nothing.
 func refreshTray(a *App, m *trayMenu) {
 	defer func() {
 		// The menu is destroyed at exit while this may still be in flight;
@@ -214,17 +277,22 @@ func refreshTray(a *App, m *trayMenu) {
 		_ = recover()
 	}()
 
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A menu being open is not a reason to write to it: while it is tracked
+	// the Win32 menu calls block until the user dismisses it, and the ticker
+	// would sit in one for as long as the menu stays up (observed 46 s on
+	// 2026-12-01). The next tick after it closes applies the latest state.
+	if trayMenuOpen() {
+		return
+	}
+
 	st := a.EngineStatus()
 	lang := a.GetLanguage()
 	text := func(key string, vars map[string]string) string { return tr(lang, key, vars) }
 
-	if st.Running {
-		m.start.Disable()
-		m.stop.Enable()
-	} else {
-		m.start.Enable()
-		m.stop.Disable()
-	}
+	m.setEnabled(m.start, !st.Running)
+	m.setEnabled(m.stop, st.Running)
 
 	active := 0
 	up, down := int64(0), int64(0)
@@ -235,7 +303,7 @@ func refreshTray(a *App, m *trayMenu) {
 	}
 	activeStr := fmt.Sprintf("%d", active)
 	if st.Running {
-		m.status.SetTitle(fmt.Sprintf("↓ %s  ↑ %s", trayRate(down), trayRate(up)))
+		m.setTitle(m.status, fmt.Sprintf("↓ %s  ↑ %s", trayRate(down), trayRate(up)))
 		// The exit address rides along when a self-check has seen one: it is
 		// the answer to "is this traffic actually leaving from where the
 		// rules promise", visible without opening the window at all.
@@ -247,34 +315,34 @@ func refreshTray(a *App, m *trayMenu) {
 			tooltipVars["ip"] = r.ExitIP
 			tooltipKey = "tray.tooltipExit"
 		}
-		systray.SetTooltip(text(tooltipKey, tooltipVars))
+		m.setTooltip(text(tooltipKey, tooltipVars))
 	} else {
-		m.status.SetTitle(text("tray.stopped", nil))
-		systray.SetTooltip(text("tray.tooltipStopped", nil))
+		m.setTitle(m.status, text("tray.stopped", nil))
+		m.setTooltip(text("tray.tooltipStopped", nil))
 	}
-	m.conns.SetTitle(text("tray.conns", map[string]string{"n": activeStr}))
+	m.setTitle(m.conns, text("tray.conns", map[string]string{"n": activeStr}))
 
-	m.show.SetTitle(text("tray.show", nil))
-	m.start.SetTitle(text("tray.start", nil))
-	m.stop.SetTitle(text("tray.stop", nil))
-	m.mode.SetTitle(text("tray.mode", nil))
-	m.rule.SetTitle(text("tray.modeRule", nil))
-	m.global.SetTitle(text("tray.modeGlobal", nil))
-	m.direct.SetTitle(text("tray.modeDirect", nil))
-	m.quit.SetTitle(text("tray.quit", nil))
+	m.setTitle(m.show, text("tray.show", nil))
+	m.setTitle(m.start, text("tray.start", nil))
+	m.setTitle(m.stop, text("tray.stop", nil))
+	m.setTitle(m.mode, text("tray.mode", nil))
+	m.setTitle(m.rule, text("tray.modeRule", nil))
+	m.setTitle(m.global, text("tray.modeGlobal", nil))
+	m.setTitle(m.direct, text("tray.modeDirect", nil))
+	m.setTitle(m.quit, text("tray.quit", nil))
 
 	if st.SystemProxy {
-		m.sysProxy.SetTitle(text("tray.systemProxyOn", nil))
+		m.setTitle(m.sysProxy, text("tray.systemProxyOn", nil))
 	} else {
-		m.sysProxy.SetTitle(text("tray.systemProxyOff", nil))
+		m.setTitle(m.sysProxy, text("tray.systemProxyOff", nil))
 	}
 	switch {
 	case st.Tun:
-		m.tun.SetTitle(text("tray.tunOn", nil))
+		m.setTitle(m.tun, text("tray.tunOn", nil))
 	case st.TunError != "":
-		m.tun.SetTitle(text("tray.tunFailed", nil))
+		m.setTitle(m.tun, text("tray.tunFailed", nil))
 	default:
-		m.tun.SetTitle(text("tray.tunOff", nil))
+		m.setTitle(m.tun, text("tray.tunOff", nil))
 	}
 	applyModeChecks(st.ProxyMode, m)
 }

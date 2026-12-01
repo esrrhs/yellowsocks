@@ -24,6 +24,7 @@ var (
 	procLoadImage      = moduser32.NewProc("LoadImageW")
 	procShellNotify    = modshell32.NewProc("Shell_NotifyIconW")
 	procNotifyIconRect = modshell32.NewProc("Shell_NotifyIconGetRect")
+	procGetGUIThread   = moduser32.NewProc("GetGUIThreadInfo")
 )
 
 const (
@@ -169,9 +170,14 @@ var (
 	trayEnumProc  uintptr
 	trayEnumFound uintptr
 	trayEnumSelf  = windows.GetCurrentProcessId()
+	// trayEnumMu guards the result slot: the watchdog, the self-check and the
+	// refresh ticker may look for the window concurrently.
+	trayEnumMu sync.Mutex
 )
 
 func findTrayWindow() uintptr {
+	trayEnumMu.Lock()
+	defer trayEnumMu.Unlock()
 	trayEnumOnce.Do(func() {
 		trayEnumProc = syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
 			var pid uint32
@@ -195,11 +201,61 @@ func findTrayWindow() uintptr {
 
 // trayResponds sends WM_NULL and waits for the owning thread to pick it up.
 // A thread that is pumping messages answers within microseconds; a blocked
-// one answers never, which is exactly the failure being watched for.
+// one answers never, which is exactly the failure being watched for -- except
+// while a menu is tracked: a thread in menu mode postpones sent messages by
+// design, so an open tray menu must read as alive, not as a dead loop.
 func trayResponds(hwnd uintptr) bool {
+	if windowInMenuMode(hwnd) {
+		return true
+	}
 	var res uintptr
 	r1, _, _ := procSendMsgTimeout.Call(hwnd, wmNull, 0, 0, smtoAbortIfHung, trayPingTimeoutMS, uintptr(unsafe.Pointer(&res)))
 	return r1 != 0
+}
+
+// trayMenuOpen reports whether the tray thread is running a menu right now.
+func trayMenuOpen() bool {
+	hwnd := findTrayWindow()
+	return hwnd != 0 && windowInMenuMode(hwnd)
+}
+
+// guiThreadInfo mirrors GUITHREADINFO; only the fields the menu check reads
+// are spelled out.
+type guiThreadInfo struct {
+	Size      uint32
+	Flags     uint32
+	Active    uintptr
+	Focus     uintptr
+	Capture   uintptr
+	MenuOwner uintptr
+	MoveSize  uintptr
+	Caret     uintptr
+	CaretRect [4]int32
+}
+
+// The discrete flag most builds set while a menu loop runs. GUI_INMENUMODE is
+// documented as unsupported, hwndMenuOwner covers what the flags miss.
+const (
+	guiSystemMenuMode = 0x00000008
+	guiPopupMenuMode  = 0x00000010
+)
+
+// windowInMenuMode reports whether the thread owning hwnd is inside a menu
+// loop. Two expensive things follow a menu being open, and both once read as
+// a hang: sent messages are postponed until the menu closes, and menu edits
+// from other goroutines block on it. On 2026-12-01 the self-check took a tray
+// menu the user had open for a dead tray loop and restarted the app.
+func windowInMenuMode(hwnd uintptr) bool {
+	tid, _, _ := procGetWindowPID.Call(hwnd, 0)
+	if tid == 0 {
+		return false
+	}
+	var gti guiThreadInfo
+	gti.Size = uint32(unsafe.Sizeof(gti))
+	if r1, _, _ := procGetGUIThread.Call(tid, uintptr(unsafe.Pointer(&gti))); r1 == 0 {
+		return false
+	}
+	return gti.MenuOwner != 0 || gti.Flags&(guiSystemMenuMode|guiPopupMenuMode) != 0
 }
 
 func isWindow(hwnd uintptr) bool {

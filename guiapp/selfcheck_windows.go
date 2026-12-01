@@ -61,6 +61,11 @@ func mainWindowState() (visible bool, responsive bool) {
 
 // windowResponds sends WM_NULL and waits for the owning thread to dispatch it.
 func windowResponds(hwnd uintptr) bool {
+	// Alt+Space and the title-bar menu run the UI thread in menu mode, which
+	// postpones sent messages by design; that is not a wedged thread.
+	if windowInMenuMode(hwnd) {
+		return true
+	}
 	var res uintptr
 	const timeoutMS = 2000
 	r1, _, _ := procSendMsgTimeout.Call(hwnd, wmNull, 0, 0, 0, timeoutMS, uintptr(unsafe.Pointer(&res)))
