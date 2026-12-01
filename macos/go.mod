@@ -20,7 +20,7 @@ require (
 	github.com/esrrhs/spp v0.15.1-0.20261117234239-7584e1843761 // indirect
 	github.com/esrrhs/yellowsocks v2.0.0+incompatible // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
-	github.com/go-chi/chi/v5 v5.3.0 // indirect
+	github.com/go-chi/chi/v5 v5.4.0 // indirect
 	github.com/go-chi/cors v1.2.2 // indirect
 	github.com/go-chi/render v1.0.3 // indirect
 	github.com/go-gost/relay v0.6.1 // indirect
