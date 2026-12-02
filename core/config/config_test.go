@@ -18,8 +18,6 @@ direct_dns: "8.8.8.8:53"
 doh_url: "https://8.8.8.8/dns-query"
 socks5_listen: "127.0.0.1:1080"
 http_listen: "127.0.0.1:8080"
-direct_cidrs:
-  - "10.0.0.0/8"
 `
 	cfg, err := ParseConfigContent([]byte(yamlContent))
 	if err != nil {
@@ -40,9 +38,6 @@ direct_cidrs:
 	}
 	if cfg.RemoteDoH != "https://8.8.8.8/dns-query" {
 		t.Errorf("expected doh url, got %s", cfg.RemoteDoH)
-	}
-	if len(cfg.DirectCIDRs) != 1 || cfg.DirectCIDRs[0] != "10.0.0.0/8" {
-		t.Errorf("unexpected direct cidrs: %v", cfg.DirectCIDRs)
 	}
 }
 
@@ -201,23 +196,19 @@ func TestMergeEmptyConfigKeepsBaseline(t *testing.T) {
 	}
 }
 
-func TestMergeRdnsAndSkipCountry(t *testing.T) {
+func TestMergeRdns(t *testing.T) {
 	yamlContent := `
 spp_rdnsdomain: "tunnel.example.com"
 spp_rdnsupstream: "1.1.1.1:53"
 spp_rdnspsk: "test-psk"
 spp_rdnsquerytype: "NULL"
-skip_country: "US,CA"
 `
 	cfg, err := ParseConfigContent([]byte(yamlContent))
 	if err != nil {
 		t.Fatalf("Failed to parse config: %v", err)
 	}
 
-	base := core.EngineConfig{
-		SkipCountry: "CN",
-	}
-	merged := cfg.MergeWithEngineConfig(base)
+	merged := cfg.MergeWithEngineConfig(core.EngineConfig{})
 	if merged.SPPRdnsDomain != "tunnel.example.com" {
 		t.Fatalf("unexpected rdns domain: %s", merged.SPPRdnsDomain)
 	}
@@ -229,9 +220,6 @@ skip_country: "US,CA"
 	}
 	if merged.SPPRdnsQueryType != "NULL" {
 		t.Fatalf("unexpected rdns query type: %s", merged.SPPRdnsQueryType)
-	}
-	if merged.SkipCountry != "US,CA" {
-		t.Fatalf("unexpected skip country: %s", merged.SkipCountry)
 	}
 }
 

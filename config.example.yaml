@@ -123,17 +123,9 @@ doh_listen: "127.0.0.1:8053"
 direct_dns: "114.114.114.114:53"
 doh_url: "https://223.5.5.5/dns-query"
 
-# Routing: domains and CIDRs go direct, everything else through SPP
-# geoip_file: "GeoLite2-Country.mmdb"
-# skip_country: "CN"             # ISO country codes routed direct, comma separated (e.g. CN,HK), or none to disable, default CN
-# china_domains: "direct-domains.txt"   # user-supplied direct domain list
-# gfw_domains: "proxy-domains.txt"     # user-supplied proxy domain list
-# direct_domains:
-#   - "local"
-#   - "internal.corp"
-# direct_cidrs:
-#   - "192.168.0.0/16"
-#   - "10.0.0.0/8"
+# Routing: everything goes through SPP. Private, loopback, link-local, CGNAT
+# and reserved destinations are dialed directly because a remote node cannot
+# reach them; there are no domain or country rules.
 
 # Statistics API: exposes live and historical data for the web dashboard.
 # Once enabled, access needs a token; when left empty one is generated and logged.

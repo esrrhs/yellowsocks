@@ -80,11 +80,6 @@ func trayStart(a *App, stop chan struct{}) {
 		m.sysProxy = systray.AddMenuItem(tr(lang, "tray.systemProxyOff", nil), "Toggle the OS-wide system proxy")
 		m.tun = systray.AddMenuItem(tr(lang, "tray.tunOff", nil), "Toggle TUN mode (needs administrator)")
 
-		m.mode = systray.AddMenuItem(tr(lang, "tray.mode", nil), "Routing mode")
-		m.rule = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeRule", nil), "Domestic direct, foreign proxied", true)
-		m.global = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeGlobal", nil), "Everything through the proxy", false)
-		m.direct = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeDirect", nil), "Everything direct", false)
-
 		systray.AddSeparator()
 		m.quit = systray.AddMenuItem(tr(lang, "tray.quit", nil), "Quit YellowSocks")
 
@@ -127,9 +122,6 @@ func trayStart(a *App, stop chan struct{}) {
 				refreshTray(a, m)
 			}()
 		})
-		m.rule.Click(func() { setModeFromTray(a, "rule", m) })
-		m.global.Click(func() { setModeFromTray(a, "global", m) })
-		m.direct.Click(func() { setModeFromTray(a, "direct", m) })
 		m.quit.Click(func() {
 			// Quit tears the engine down, which with TUN up can take seconds;
 			// the tray loop must not wait for that to unwind.
@@ -166,10 +158,6 @@ type trayMenu struct {
 	stop     *systray.MenuItem
 	sysProxy *systray.MenuItem
 	tun      *systray.MenuItem
-	mode     *systray.MenuItem
-	rule     *systray.MenuItem
-	global   *systray.MenuItem
-	direct   *systray.MenuItem
 	quit     *systray.MenuItem
 
 	// mu serialises refreshTray: the ticker and one goroutine per click all
@@ -239,31 +227,6 @@ func (m *trayMenu) setTooltip(text string) {
 	m.tooltip, m.tooltipSet = text, true
 }
 
-// setModeFromTray applies a mode and moves the checkmark, reading the mode back
-// afterwards instead of trusting the click: the backend normalises unknown
-// values and is the only thing that knows what actually took effect.
-func setModeFromTray(a *App, mode string, m *trayMenu) {
-	go func() {
-		if err := a.SetProxyMode(mode); err != nil {
-			return
-		}
-		m.mu.Lock()
-		// The click lands while the menu is still tracked; touching it now is
-		// exactly the blocked call the refresh guard exists for. The ticker
-		// applies the checkmark within the second.
-		if !trayMenuOpen() {
-			applyModeChecks(a.GetProxyMode(), m)
-		}
-		m.mu.Unlock()
-	}()
-}
-
-func applyModeChecks(mode string, m *trayMenu) {
-	m.setChecked(m.global, mode == "global")
-	m.setChecked(m.direct, mode == "direct")
-	m.setChecked(m.rule, mode == "rule")
-}
-
 // refreshTray pulls one snapshot and rewrites the menu titles. Everything is
 // read through the App methods, so the tray cannot drift from the window --
 // language included: the titles are re-rendered from the catalogue on every
@@ -325,10 +288,6 @@ func refreshTray(a *App, m *trayMenu) {
 	m.setTitle(m.show, text("tray.show", nil))
 	m.setTitle(m.start, text("tray.start", nil))
 	m.setTitle(m.stop, text("tray.stop", nil))
-	m.setTitle(m.mode, text("tray.mode", nil))
-	m.setTitle(m.rule, text("tray.modeRule", nil))
-	m.setTitle(m.global, text("tray.modeGlobal", nil))
-	m.setTitle(m.direct, text("tray.modeDirect", nil))
 	m.setTitle(m.quit, text("tray.quit", nil))
 
 	if st.SystemProxy {
@@ -344,7 +303,6 @@ func refreshTray(a *App, m *trayMenu) {
 	default:
 		m.setTitle(m.tun, text("tray.tunOff", nil))
 	}
-	applyModeChecks(st.ProxyMode, m)
 }
 
 // trayRate is the compact form used in the tooltip: one decimal is noise at a

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/yellowsocks/core"
 	"github.com/esrrhs/yellowsocks/core/config"
-	"github.com/esrrhs/yellowsocks/core/router"
 	"github.com/esrrhs/yellowsocks/core/sppclient"
 	"github.com/esrrhs/yellowsocks/core/stats"
 	"github.com/esrrhs/yellowsocks/core/version"
@@ -35,10 +33,6 @@ type guiSettings struct {
 	AutoStartCore bool `json:"auto_start_core"`
 	LaunchAtLogin bool `json:"launch_at_login"`
 	TunMode       bool `json:"tun_mode"`
-	// ProxyMode is one of "rule" (default), "global" or "direct". Stored as a
-	// string rather than an enum so an older build reading a newer file keeps
-	// the value instead of dropping it.
-	ProxyMode string `json:"proxy_mode,omitempty"`
 	// ProxyGuard keeps the OS proxy registration pointed at us. Opt-in: while
 	// it is on, switching the system proxy off from Windows is undone within
 	// half a minute.
@@ -82,7 +76,6 @@ type EngineStatus struct {
 	DNS         string `json:"dns"`
 	SPPServer   string `json:"spp_server"`
 	SPPProto    string `json:"spp_proto"`
-	ProxyMode   string `json:"proxy_mode"`
 	Error       string `json:"error"`
 	// The option chips are part of the pushed state, not separate calls: the
 	// window paints them from the snapshot it already has and keeps them
@@ -131,7 +124,6 @@ type App struct {
 	// A failure schedules the next attempt with exponential backoff; only
 	// exhausting the ladder hands the problem back to a manual click.
 	tunRetries   int
-	proxyMode    string // "rule" | "global" | "direct", persisted in settings.json
 	proxyGuard   bool   // keep the OS proxy registration ours, persisted too
 	language     string // UI language, shared by window and tray (English only)
 	appliedPorts string // ports registered with the OS, for stale cleanup
@@ -191,11 +183,8 @@ type App struct {
 }
 
 // NewApp creates the App application struct that is bound to the frontend.
-func NewApp() *App { // Rule-based routing is the default, and it has to be set here rather than
-	// left empty: the tray and the window read this before Startup has loaded
-	// the settings file, and an empty mode would render as "no mode selected".
+func NewApp() *App {
 	a := &App{
-		proxyMode:       router.ModeRule.String(),
 		shutdownDone:    make(chan struct{}),
 		probeKick:       make(chan struct{}, 1),
 		processResolver: newProcessResolver(nil, nil),
@@ -235,7 +224,6 @@ func (a *App) Startup(ctx context.Context) {
 		a.autoStartCore = st.AutoStartCore
 		a.launchAtLogin = st.LaunchAtLogin
 		a.tunWanted = st.TunMode
-		a.proxyMode = router.ParseMode(st.ProxyMode).String()
 		a.proxyGuard = st.ProxyGuard
 		// Empty means "never chosen" (a settings file from before language
 		// support, or a fresh install): the window decides then, and tells us.
@@ -367,9 +355,6 @@ func (a *App) StartEngine() error {
 		return err
 	}
 	engine := core.NewEngine(cfg)
-	// Apply the remembered policy before Start: the router is created inside
-	// Start, and the engine carries the mode over to it.
-	engine.SetRoutingMode(router.ParseMode(a.proxyMode))
 	if err := engine.Start(); err != nil {
 		a.emitStatusLocked(err)
 		return err
@@ -475,14 +460,6 @@ func (a *App) GetTunMode() bool {
 	return a.tunWanted
 }
 
-// GetProxyMode reports the routing policy: "rule" (default), "global" or
-// "direct".
-func (a *App) GetProxyMode() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.proxyMode
-}
-
 // GetProxyGuard reports whether the system proxy registration is being
 // defended against changes made by other programs.
 func (a *App) GetProxyGuard() bool {
@@ -534,26 +511,6 @@ func (a *App) SetProxyGuard(on bool) error {
 		a.proxyGuardCheck()
 	}
 	return err
-}
-
-// SetProxyMode switches the routing policy and persists it. It takes effect on
-// the running engine immediately (the router reads the mode from an atomic,
-// so in-flight connections are not interrupted) and is re-applied on the next
-// Start, which builds a fresh router.
-func (a *App) SetProxyMode(mode string) error {
-	m := router.ParseMode(mode)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.proxyMode = m.String()
-	if err := a.persistSettingsLocked(); err != nil {
-		loggo.Warn("[GUI] persist settings: %s", err.Error())
-	}
-	if a.running && a.engine != nil {
-		a.engine.SetRoutingMode(m)
-	}
-	loggo.Info("[GUI] routing mode -> %s", a.proxyMode)
-	a.emitStatusLocked(nil)
-	return nil
 }
 
 // TunSessionStats returns live TUN packet counters (diagnostics).
@@ -1026,7 +983,6 @@ func (a *App) persistSettingsLocked() error {
 		AutoStartCore: a.autoStartCore,
 		LaunchAtLogin: a.launchAtLogin,
 		TunMode:       a.tunWanted,
-		ProxyMode:     a.proxyMode,
 		ProxyGuard:    a.proxyGuard,
 		Language:      a.language,
 		AppliedPorts:  a.appliedPorts,
@@ -1458,52 +1414,11 @@ func (a *App) loadEngineConfig() (core.EngineConfig, error) {
 		StatsFile: statsPath(),
 	}
 	merged := fileCfg.MergeWithEngineConfig(base)
-	// The engine resolves its own upstream hostnames through the system
-	// resolver. With TUN's fake-ip active that resolver would hand back one of
-	// our synthetic addresses and the upstream dial would loop straight back
-	// into the tunnel. Upstream hosts are infrastructure, never proxied
-	// destinations, so force them onto the direct-resolution path.
-	merged.DirectDomains = withUpstreamDirectHosts(merged.DirectDomains, merged.SPPServer, merged.SPPNodes)
 	// The resolver needs the listener ports to exclude them from local-port
 	// lookups; they can change between engine restarts.
 	a.processResolver.UpdateListenPorts([]string{merged.Socks5Listen, merged.HTTPListen})
 	merged.ProcessResolver = a.processResolver
 	return merged, nil
-}
-
-// withUpstreamDirectHosts appends the upstream server hostnames to the direct
-// domain list so DNS never synthesises a fake address for them.
-func withUpstreamDirectHosts(direct []string, sppServer string, nodes []*sppclient.Node) []string {
-	seen := make(map[string]bool, len(direct))
-	for _, d := range direct {
-		seen[d] = true
-	}
-	add := func(host string) {
-		host = strings.TrimSpace(host)
-		if host == "" || seen[host] {
-			return
-		}
-		seen[host] = true
-		direct = append(direct, host)
-	}
-	addHostPort := func(addr string) {
-		addr = strings.TrimSpace(addr)
-		if addr == "" {
-			return
-		}
-		if host, _, err := net.SplitHostPort(addr); err == nil {
-			add(host)
-			return
-		}
-		add(addr)
-	}
-	addHostPort(sppServer)
-	for _, n := range nodes {
-		if n != nil {
-			addHostPort(n.Server)
-		}
-	}
-	return direct
 }
 
 func (a *App) statusLocked() EngineStatus {
@@ -1512,7 +1427,6 @@ func (a *App) statusLocked() EngineStatus {
 		SystemProxy:   a.sysProxyActive || a.sysProxyWanted,
 		Tun:           a.tunActive,
 		TunError:      a.tunErr,
-		ProxyMode:     a.proxyMode,
 		Error:         "",
 		AutoStartCore: a.autoStartCore,
 		LaunchAtLogin: a.launchAtLogin,

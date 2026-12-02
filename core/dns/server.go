@@ -17,7 +17,7 @@ import (
 
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/yellowsocks/core/netdial"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/stats"
 	"github.com/miekg/dns"
 	"golang.org/x/net/proxy"
@@ -39,7 +39,7 @@ type ipMapping struct {
 	expires time.Time
 }
 
-// Server serves DNS, DoH and DoT with rule-based upstream selection.
+// Server serves DNS, DoH and DoT with per-name upstream selection.
 type Server struct {
 	listenAddr    string
 	dohListenAddr string
@@ -48,7 +48,8 @@ type Server struct {
 	tlsKeyFile    string
 	dohURL        string
 	directDNS     string
-	router        *router.Router
+	policy        route.Policy
+	directHosts   map[string]struct{}
 	socks5Addr    string
 	udpServer     *dns.Server
 	tcpServer     *dns.Server
@@ -109,8 +110,16 @@ type Config struct {
 	DoHURL        string // remote DoH resolver, e.g. https://1.1.1.1/dns-query
 	DirectDNS     string // direct domestic/local DNS, e.g. 1.1.1.1:53 or 8.8.8.8:53
 	Socks5Addr    string // upstream proxy socks5 address
-	Router        *router.Router
-	EnableIPv6    bool // answer AAAA for proxied domains (and direct ones outside TUN); off returns empty AAAA
+	// Policy decides whether a name resolves locally or remotely. Nil means
+	// every name is resolved through the remote DoH resolver (except literal
+	// private addresses).
+	Policy route.Policy
+	// DirectHosts are exact host names that must resolve through DirectDNS.
+	// The engine fills this with the upstream server hostnames: with fake-ip
+	// active, resolving them through the tunnel would hand the SPP client one
+	// of our own synthetic addresses and loop the connection back in.
+	DirectHosts []string
+	EnableIPv6  bool // answer AAAA for proxied domains (and direct ones outside TUN); off returns empty AAAA
 	// Stats counts queries, cache hits and failures. Nil disables accounting.
 	Stats *stats.Collector
 }
@@ -138,11 +147,17 @@ func NewServer(cfg Config) (*Server, error) {
 		tlsKeyFile:    cfg.TLSKeyFile,
 		dohURL:        cfg.DoHURL,
 		directDNS:     cfg.DirectDNS,
-		router:        cfg.Router,
+		policy:        cfg.Policy,
+		directHosts:   make(map[string]struct{}, len(cfg.DirectHosts)),
 		socks5Addr:    cfg.Socks5Addr,
 		enableIPv6:    cfg.EnableIPv6,
 		stats:         cfg.Stats,
 		stopCh:        make(chan struct{}),
+	}
+	for _, host := range cfg.DirectHosts {
+		if h := strings.ToLower(strings.Trim(host, ".")); h != "" {
+			s.directHosts[h] = struct{}{}
+		}
 	}
 
 	s.setupDoHClient()
@@ -563,7 +578,15 @@ func (s *Server) resolve(r *dns.Msg, viaTCP bool) (*dns.Msg, error) {
 	// query is recorded exactly once, whichever branch it takes.
 	upstream := "doh"
 
-	isDirect := s.router != nil && s.router.ShouldDirectDomain(qName)
+	isDirect := false
+	if _, ok := s.directHosts[qName]; ok {
+		isDirect = true
+	} else if s.policy != nil {
+		// A bare name has no IP yet: the policy decides direct resolution from
+		// the name alone (the built-in policy has no name rules, so nothing is
+		// resolved locally except literal addresses).
+		isDirect = s.policy.Direct(qName, nil)
+	}
 
 	// Reverse lookups for our own fake addresses are answered locally with the
 	// mapped domain, instead of leaking the query to an upstream resolver.

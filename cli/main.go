@@ -45,12 +45,6 @@ func run(args []string, stdout io.Writer) int {
 	dotAddr := fs.String("dot", "", "Inbound DNS-over-TLS listen address (e.g. :853)")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate PEM for DoT")
 	tlsKey := fs.String("tls-key", "", "TLS private key PEM for DoT")
-	chinaDomains := fs.String("direct-domains", "", "Path to user-supplied direct domain list file")
-	gfwDomains := fs.String("proxy-domains", "", "Path to user-supplied proxy domain list file")
-	fs.StringVar(chinaDomains, "china-domains", "", "Deprecated alias of -direct-domains")
-	fs.StringVar(gfwDomains, "gfw-domains", "", "Deprecated alias of -proxy-domains")
-	geoipFile := fs.String("geoip", "", "Path to user-supplied country GeoIP database (.mmdb)")
-	skipCountry := fs.String("skip-country", "CN", "Skip country ISO code(s) for direct routing bypass, comma-separated (e.g. CN, US, or none)")
 	apiAddr := fs.String("api", "", "Statistics HTTP API listen address (e.g. 127.0.0.1:9090, empty disables)")
 	apiToken := fs.String("api-token", "", "Statistics API token (random one is generated and logged when empty)")
 	statsFile := fs.String("stats-file", "", "Path persisting statistics history (default stats.json when the API is on)")
@@ -111,10 +105,6 @@ func run(args []string, stdout io.Writer) int {
 		RemoteDoH:        "https://223.5.5.5/dns-query",
 		Socks5Listen:     *socks5Addr,
 		HTTPListen:       *httpAddr,
-		ChinaDomainsFile: *chinaDomains,
-		GFWDomainsFile:   *gfwDomains,
-		GeoIPFile:        *geoipFile,
-		SkipCountry:      *skipCountry,
 		APIListen:        *apiAddr,
 		APIToken:         *apiToken,
 		APIDashboard:     true,

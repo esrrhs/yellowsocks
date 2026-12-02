@@ -74,10 +74,6 @@ export function GetProxyGuard() {
   return window['go']['guiapp']['App']['GetProxyGuard']();
 }
 
-export function GetProxyMode() {
-  return window['go']['guiapp']['App']['GetProxyMode']();
-}
-
 export function GetSeries(arg1) {
   return window['go']['guiapp']['App']['GetSeries'](arg1);
 }
@@ -124,10 +120,6 @@ export function SetLaunchAtLogin(arg1) {
 
 export function SetProxyGuard(arg1) {
   return window['go']['guiapp']['App']['SetProxyGuard'](arg1);
-}
-
-export function SetProxyMode(arg1) {
-  return window['go']['guiapp']['App']['SetProxyMode'](arg1);
 }
 
 export function SetStartHidden(arg1) {

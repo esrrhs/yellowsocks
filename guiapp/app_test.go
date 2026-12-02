@@ -174,14 +174,11 @@ func TestStartStopEngine(t *testing.T) {
 	}
 }
 
-func TestSettingsPersistProxyModeGuardAndAutoStart(t *testing.T) {
+func TestSettingsPersistGuardAndAutoStart(t *testing.T) {
 	useTempConfigDir(t)
 	a := NewApp()
 	if err := a.SetAutoStartCore(true); err != nil {
 		t.Fatalf("SetAutoStartCore: %v", err)
-	}
-	if err := a.SetProxyMode("global"); err != nil {
-		t.Fatalf("SetProxyMode: %v", err)
 	}
 	if err := a.SetProxyGuard(true); err != nil {
 		t.Fatalf("SetProxyGuard: %v", err)
@@ -194,10 +191,10 @@ func TestSettingsPersistProxyModeGuardAndAutoStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadSettings: %v", err)
 	}
-	if !st.AutoStartCore || st.ProxyMode != "global" || !st.ProxyGuard || !st.SystemProxy {
+	if !st.AutoStartCore || !st.ProxyGuard || !st.SystemProxy {
 		t.Fatalf("persisted settings mismatch: %+v", st)
 	}
-	if !a.GetAutoStartCore() || a.GetProxyMode() != "global" || !a.GetProxyGuard() || !a.GetSystemProxy() {
+	if !a.GetAutoStartCore() || !a.GetProxyGuard() || !a.GetSystemProxy() {
 		t.Fatal("in-memory getters do not match what was set")
 	}
 }

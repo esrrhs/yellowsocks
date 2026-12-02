@@ -17,15 +17,6 @@ type Listeners struct {
 	API    string `json:"api"`
 }
 
-// RouterInfo summarizes the loaded routing rules.
-type RouterInfo struct {
-	DirectDomains int    `json:"direct_domains"`
-	ProxyDomains  int    `json:"proxy_domains"`
-	DirectCIDRs   int    `json:"direct_cidrs"`
-	GeoIP         bool   `json:"geoip"`
-	SkipCountry   string `json:"skip_country"`
-}
-
 // NodeInfo is one configured SPP node: identity, liveness and the traffic it
 // has carried (zero when the node has not been used yet).
 type NodeInfo struct {
@@ -53,13 +44,12 @@ type HistoryInfo struct {
 }
 
 // SystemInfo is proxy state the statistics collector cannot know about:
-// version, listeners, routing rules and SPP nodes.
+// version, listeners and SPP nodes.
 type SystemInfo struct {
 	Version   string     `json:"version"`
 	Running   bool       `json:"running"`
 	IPv6      bool       `json:"ipv6"`
 	Listeners Listeners  `json:"listeners"`
-	Router    RouterInfo `json:"router"`
 	Nodes     []NodeInfo `json:"nodes"`
 }
 

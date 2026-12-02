@@ -57,7 +57,7 @@ repository root directly (single process, single binary, no sidecar).
   confirm liveness; if the old instance sees no confirmation within 30 seconds it
   gives up); `EnableFrontendEvents()` distinguishes the GUI from a non-Wails
   environment
-- Known limits: Firefox DoH bypassing the hijack falls back to GeoIP; launch at
+- Known limits: Firefox DoH bypassing the hijack is not captured; launch at
   login + TUN raises a UAC prompt at logon; a hard kill leaves `/1` route remnants
   that are cleared the next time TUN is enabled; macOS is not wired up
 

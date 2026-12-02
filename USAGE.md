@@ -2,8 +2,8 @@
 
 
 Both clients run the same engine: the CLI exposes it directly on Linux, the
-Windows app adds a desktop UI, system proxy and TUN capture. The config file,
-the routing rules and the statistics API are identical.
+Windows app adds a desktop UI, system proxy and TUN capture. The config file
+and the statistics API are identical.
 
 - [CLI](#cli)
   - [Quick start](#quick-start)
@@ -93,10 +93,6 @@ priority levels and automatic failover), see `config.example.yaml`.
 | `-dot` | DoT listen address | empty, disabled |
 | `-tls-cert` | DoT certificate PEM | empty |
 | `-tls-key` | DoT private key PEM | empty |
-| `-direct-domains` | User-supplied direct domain list (alias: `-china-domains`) | none |
-| `-proxy-domains` | User-supplied proxy domain list (alias: `-gfw-domains`) | none |
-| `-geoip` | `GeoLite2-Country.mmdb` | none |
-| `-skip-country` | Skip country ISO code(s) for direct routing bypass, comma-separated (e.g. `CN`, `CN,HK`, or `none`) | `CN` |
 | `-loglevel` | `debug`, `info`, `warn`, `error` | `info` |
 | `-api` | Statistics HTTP API listen address | empty, disabled |
 | `-api-token` | Statistics API token | random, printed at startup |
@@ -131,7 +127,7 @@ curl -H "Authorization: Bearer change-me" http://127.0.0.1:9090/api/v1/overview
 | Endpoint | What it returns |
 | :--- | :--- |
 | `GET /api/v1/health` | Liveness and version (no auth) |
-| `GET /api/v1/status` | Version, uptime, listeners, routing rules, upstream nodes, history window |
+| `GET /api/v1/status` | Version, uptime, listeners, upstream nodes, history window |
 | `GET /api/v1/overview` | Active connections, cumulative and per-path counters, current and peak speed |
 | `GET /api/v1/connections` | Live sessions: client, target, decision, bytes, age |
 | `GET /api/v1/traffic` | History series, `range=30m\|1h\|6h\|24h\|7d`, `step=1m\|5m\|15m\|1h` |
@@ -337,21 +333,18 @@ as long as they run; the write timeout is lifted for these routes, so a
 
 ## Benchmarks
 
-The forwarding path and the routing decision are covered by benchmarks.
-Run them on the host you actually serve from: loopback on a laptop is
-syscall bound and hides most of the cost.
+The forwarding path is covered by benchmarks. Run them on the host you
+actually serve from: loopback on a laptop is syscall bound and hides most of
+the cost.
 
 ```bash
-go test ./core/proxy ./core/router ./core/stats -run XXX -bench . -benchmem
+go test ./core/proxy ./core/stats -run XXX -bench . -benchmem
 ```
 
 - `BenchmarkSocks5Throughput` - bulk transfer over one connection.
 - `BenchmarkSocks5Concurrent` - many connections at once, statistics on:
   the case a busy relay actually runs in.
-- `BenchmarkSocks5Connections` - per-connection cost of handshake, routing
-  and setup.
-- `BenchmarkDecideDomain` / `BenchmarkDecideIP` - one routing decision,
-  taken on every connection, UDP datagram and DNS query.
+- `BenchmarkSocks5Connections` - per-connection cost of handshake and setup.
 
 Run `BenchmarkLoggoInfo` on its own (`-bench LoggoInfo`): it has to be the
 one that initialises logging, and it prints a line per iteration.

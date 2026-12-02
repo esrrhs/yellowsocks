@@ -16,22 +16,20 @@ import (
 
 	"github.com/esrrhs/gohome/network"
 	appdns "github.com/esrrhs/yellowsocks/core/dns"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	mdns "github.com/miekg/dns"
 )
 
-// proxyRouterWithLocalhost forces the loopback-reachable name "localhost" to
-// take the Proxy (SPP) decision. The mock upstream resolves localhost itself,
-// so proxy-route traffic can still reach a loopback test target end to end.
-func proxyRouterWithLocalhost(t *testing.T) *router.Router {
+// proxyRoutePolicy returns the built-in policy. It proxies every name,
+// including "localhost", and the mock upstream resolves that name itself, so
+// proxy-route traffic can still reach a loopback test target end to end.
+func proxyRoutePolicy(t *testing.T) route.Policy {
 	t.Helper()
-	r := router.NewRouter()
-	t.Cleanup(r.Close)
-	r.AddProxyDomain("localhost")
-	if d := r.Decide("localhost", nil); d != router.Proxy {
-		t.Fatalf("test setup: localhost decided %v, want Proxy", d)
+	p := route.NewDefault()
+	if p.Direct("localhost", nil) {
+		t.Fatal("test setup: localhost must be proxied")
 	}
-	return r
+	return p
 }
 
 // A SOCKS5 CONNECT to a proxy-route target must traverse the upstream SPP
@@ -44,7 +42,7 @@ func TestSocks5ConnectProxiedThroughUpstream(t *testing.T) {
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     proxyRouterWithLocalhost(t),
+		Policy:     proxyRoutePolicy(t),
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := s5.Start(); err != nil {
@@ -88,7 +86,7 @@ func TestHTTPConnectProxiedThroughUpstream(t *testing.T) {
 
 	hp := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
-		Router:     proxyRouterWithLocalhost(t),
+		Policy:     proxyRoutePolicy(t),
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := hp.Start(); err != nil {
@@ -162,7 +160,7 @@ func TestHTTPGetProxiedThroughUpstream(t *testing.T) {
 
 	hp := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
-		Router:     proxyRouterWithLocalhost(t),
+		Policy:     proxyRoutePolicy(t),
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := hp.Start(); err != nil {
@@ -196,7 +194,7 @@ func TestHTTPGetProxiedThroughUpstream(t *testing.T) {
 func TestSocks5ProxyRouteFailsWhenUpstreamDown(t *testing.T) {
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     proxyRouterWithLocalhost(t),
+		Policy:     proxyRoutePolicy(t),
 		Upstream:   &mockUpstream{addr: "127.0.0.1:1"},
 	})
 	if err := s5.Start(); err != nil {
@@ -220,7 +218,7 @@ func TestSocks5ProxyRouteFailsWhenUpstreamDown(t *testing.T) {
 func TestHTTPProxyRouteFailsWhenUpstreamDown(t *testing.T) {
 	hp := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
-		Router:     proxyRouterWithLocalhost(t),
+		Policy:     proxyRoutePolicy(t),
 		Upstream:   &mockUpstream{addr: "127.0.0.1:1"},
 	})
 	if err := hp.Start(); err != nil {
@@ -256,7 +254,7 @@ func TestHTTPProxyRouteFailsWhenUpstreamDown(t *testing.T) {
 func TestSocks5RequestErrorReplies(t *testing.T) {
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     router.NewRouter(),
+		Policy:     route.NewDefault(),
 	})
 	defer func() { _ = s5.Stop() }()
 	if err := s5.Start(); err != nil {
@@ -315,7 +313,7 @@ func TestSocks5RequestErrorReplies(t *testing.T) {
 func TestSocks5HandshakeGarbageCloses(t *testing.T) {
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     router.NewRouter(),
+		Policy:     route.NewDefault(),
 	})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
@@ -417,19 +415,18 @@ func dnsServerWithLearnedIPs(t *testing.T, aRecords map[string]string) *appdns.S
 
 // When the DNS server has learned that 127.0.0.1 belongs to some otherwise
 // unknown domain, a client connecting to that IP must still take the reserved-CIDR
-// Direct decision. Reparsing the learned domain for the routing IP dropped CIDR/GeoIP
+// direct. Reparsing the learned domain for the routed IP dropped reserved-CIDR
 // evaluation entirely, which sent loopback/private traffic up through SPP.
 func TestSocks5LearnedDomainKeepsReservedCIDRDecision(t *testing.T) {
 	echoAddr, stopEcho := startEchoTCP(t)
 	defer stopEcho()
 
 	dnsSrv := dnsServerWithLearnedIPs(t, map[string]string{"leak.test": "127.0.0.1"})
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		DNS:        dnsSrv,
 		// A broken upstream makes a wrong Proxy decision fail loudly instead of
 		// silently reaching the echo over some other path.
@@ -472,12 +469,11 @@ func TestHTTPConnectLearnedDomainKeepsReservedCIDRDecision(t *testing.T) {
 	defer stopEcho()
 
 	dnsSrv := dnsServerWithLearnedIPs(t, map[string]string{"leak.test": "127.0.0.1"})
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 
 	hp := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		DNS:        dnsSrv,
 		Upstream:   &mockUpstream{addr: "127.0.0.1:1"},
 	})

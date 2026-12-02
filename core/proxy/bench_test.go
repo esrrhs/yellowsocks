@@ -9,7 +9,7 @@ import (
 
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/gohome/network"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
 
@@ -126,11 +126,10 @@ func BenchmarkRelayStreams(b *testing.B) {
 // relay without needing an SPP upstream.
 func startDirectSocks5(b testing.TB) (string, func()) {
 	b.Helper()
-	r := router.NewRouterWithOptions(router.Options{})
-	r.AddDirectDomain("127.0.0.1")
+	r := route.NewDefault()
 	srv := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: "127.0.0.1:1"},
 	})
 	if err := srv.Start(); err != nil {
@@ -144,11 +143,10 @@ func startDirectSocks5(b testing.TB) (string, func()) {
 // relayed chunk.
 func startDirectSocks5WithStats(b testing.TB, c *stats.Collector) (string, func()) {
 	b.Helper()
-	r := router.NewRouterWithOptions(router.Options{})
-	r.AddDirectDomain("127.0.0.1")
+	r := route.NewDefault()
 	srv := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: "127.0.0.1:1"},
 		Stats:      c,
 	})

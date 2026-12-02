@@ -5,13 +5,12 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/yellowsocks/core/api"
 	appdns "github.com/esrrhs/yellowsocks/core/dns"
 	"github.com/esrrhs/yellowsocks/core/proxy"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/sppclient"
 	"github.com/esrrhs/yellowsocks/core/stats"
 	"github.com/esrrhs/yellowsocks/core/version"
@@ -57,12 +56,11 @@ type EngineConfig struct {
 	// the upstream usually has no IPv6 route.
 	EnableIPv6 bool
 
-	DirectDomains    []string
-	DirectCIDRs      []string
-	GeoIPFile        string
-	ChinaDomainsFile string
-	GFWDomainsFile   string
-	SkipCountry      string
+	// RoutePolicy decides, per destination, whether traffic is dialed directly
+	// or forwarded through the upstream. Nil uses the built-in policy: proxy
+	// everything except private/loopback/reserved ranges. Rule-based splitting
+	// is not part of this project; plug an implementation in here to restore it.
+	RoutePolicy route.Policy
 
 	// APIListen serves the statistics HTTP API. Empty disables it.
 	APIListen string
@@ -101,7 +99,7 @@ type EngineConfig struct {
 // Engine runs DNS, DoT, DoH, SOCKS5 and HTTP proxy, with SPP as the upstream.
 type Engine struct {
 	cfg          EngineConfig
-	router       *router.Router
+	policy       route.Policy
 	dnsServer    *appdns.Server
 	socks5Server *proxy.Socks5Server
 	httpServer   *proxy.HTTPServer
@@ -111,9 +109,6 @@ type Engine struct {
 	apiServer    *api.Server
 	mu           sync.Mutex
 	running      bool
-	// routingMode outlives the router: the router is rebuilt on every Start,
-	// so the policy has to be remembered here and re-applied to the new one.
-	routingMode atomic.Int32
 }
 
 // NewEngine builds an engine and fills defaults.
@@ -145,24 +140,12 @@ func (e *Engine) Start() error {
 		return nil
 	}
 
-	var chinaFiles, gfwFiles []string
-	if e.cfg.ChinaDomainsFile != "" {
-		chinaFiles = append(chinaFiles, e.cfg.ChinaDomainsFile)
+	// The default policy proxies everything except reserved ranges. A caller
+	// that wants rule-based splitting supplies its own implementation.
+	e.policy = e.cfg.RoutePolicy
+	if e.policy == nil {
+		e.policy = route.NewDefault()
 	}
-	if e.cfg.GFWDomainsFile != "" {
-		gfwFiles = append(gfwFiles, e.cfg.GFWDomainsFile)
-	}
-
-	e.router = router.NewRouterWithOptions(router.Options{
-		DirectDomains:    e.cfg.DirectDomains,
-		DirectCIDRs:      e.cfg.DirectCIDRs,
-		GeoIPFile:        e.cfg.GeoIPFile,
-		ChinaDomainFiles: chinaFiles,
-		GFWDomainFiles:   gfwFiles,
-		SkipCountry:      e.cfg.SkipCountry,
-	})
-	// The router is fresh on every start; carry the policy over.
-	e.router.SetMode(router.Mode(e.routingMode.Load()))
 
 	// A SOCKS5 upstream (spp_proto: "socks5") bypasses the SPP manager
 	// entirely: proxied traffic is forwarded to a plain RFC 1928 SOCKS5
@@ -221,6 +204,28 @@ func (e *Engine) Start() error {
 	}
 	e.upstream = upstream
 
+	// Upstream host names are infrastructure: DNS must resolve them locally,
+	// never through the tunnel. With fake-ip active a remote resolution would
+	// hand the SPP client one of our own synthetic addresses and loop the
+	// upstream dial back into the tunnel.
+	directHosts := make([]string, 0, len(nodes)+1)
+	addDirectHost := func(server string) {
+		host, _, err := net.SplitHostPort(server)
+		if err != nil || host == "" {
+			host = server
+		}
+		host = strings.ToLower(strings.Trim(host, "."))
+		if host != "" && net.ParseIP(host) == nil {
+			directHosts = append(directHosts, host)
+		}
+	}
+	if useSocks5Upstream {
+		addDirectHost(e.cfg.SPPServer)
+	}
+	for _, n := range nodes {
+		addDirectHost(n.Server)
+	}
+
 	loggo.Info("[Engine] Starting DNS (UDP: %s, DoH: %s, DoT: %s)...",
 		e.cfg.DNSListen, e.cfg.DoHListen, e.cfg.DoTListen)
 	dnsSrv, err := appdns.NewServer(appdns.Config{
@@ -231,8 +236,9 @@ func (e *Engine) Start() error {
 		TLSKeyFile:    e.cfg.TLSKeyFile,
 		DoHURL:        e.cfg.RemoteDoH,
 		DirectDNS:     e.cfg.DirectDNS,
+		DirectHosts:   directHosts,
 		Socks5Addr:    e.upstream.Socks5Addr(),
-		Router:        e.router,
+		Policy:        e.policy,
 		EnableIPv6:    e.cfg.EnableIPv6,
 		Stats:         e.collector,
 	})
@@ -240,17 +246,9 @@ func (e *Engine) Start() error {
 		e.cleanupServices()
 		return fmt.Errorf("failed to init DNS server: %w", err)
 	}
-	// SPP node hostnames must resolve and connect directly, never via SPP.
-	for _, n := range nodes {
-		host := sppHost(n.Server)
-		if host != "" && net.ParseIP(host) == nil {
-			e.router.AddDirectDomain(host)
-		}
-	}
 	if err := dnsSrv.Start(); err != nil {
 		// Start may have bound some listeners (UDP/TCP/DoH) before failing;
-		// release them along with the SPP manager and router instead of
-		// leaking sockets and the GeoIP mapping.
+		// release them along with the SPP manager instead of leaking sockets.
 		_ = dnsSrv.Stop()
 		e.cleanupServices()
 		if strings.Contains(err.Error(), "address already in use") {
@@ -266,7 +264,7 @@ func (e *Engine) Start() error {
 			ListenAddr: e.cfg.Socks5Listen,
 			Username:   e.cfg.ProxyUsername,
 			Password:   e.cfg.ProxyPassword,
-			Router:     e.router,
+			Policy:     e.policy,
 			DNS:        e.dnsServer,
 			Upstream:   e.upstream,
 			Stats:      e.collector,
@@ -287,7 +285,7 @@ func (e *Engine) Start() error {
 			ListenAddr: e.cfg.HTTPListen,
 			Username:   e.cfg.ProxyUsername,
 			Password:   e.cfg.ProxyPassword,
-			Router:     e.router,
+			Policy:     e.policy,
 			DNS:        e.dnsServer,
 			Upstream:   e.upstream,
 			Stats:      e.collector,
@@ -387,16 +385,6 @@ func (e *Engine) APIInfo() api.SystemInfo {
 		},
 		Nodes: []api.NodeInfo{},
 	}
-	if e.router != nil {
-		r := e.router.Info()
-		info.Router = api.RouterInfo{
-			DirectDomains: r.DirectDomains,
-			ProxyDomains:  r.ProxyDomains,
-			DirectCIDRs:   r.DirectCIDRs,
-			GeoIP:         r.GeoIP,
-			SkipCountry:   r.SkipCountry,
-		}
-	}
 	if e.sppManager != nil {
 		for _, n := range e.sppManager.NodeStatuses() {
 			info.Nodes = append(info.Nodes, api.NodeInfo{
@@ -430,29 +418,6 @@ func (e *Engine) Stats() *stats.Collector {
 	return e.collector
 }
 
-// SetRoutingMode switches between rule-based, global-proxy and direct routing.
-// It works on a running engine (the router's mode is an atomic) and is
-// remembered for the next Start, which rebuilds the router from scratch.
-func (e *Engine) SetRoutingMode(m router.Mode) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.routingMode.Store(int32(m))
-	if e.router != nil {
-		e.router.SetMode(m)
-	}
-}
-
-// RoutingMode reports the current policy (Rule when the engine is stopped and
-// nothing has been chosen yet).
-func (e *Engine) RoutingMode() router.Mode {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.router != nil {
-		return e.router.GetMode()
-	}
-	return router.Mode(e.routingMode.Load())
-}
-
 // DNS returns the engine's DNS server, or nil before Start completes. TUN
 // mode uses it to flip in-process :53 hijack and fake-ip at runtime without
 // restarting the engine.
@@ -462,17 +427,9 @@ func (e *Engine) DNS() *appdns.Server {
 	return e.dnsServer
 }
 
-func sppHost(server string) string {
-	host, _, err := net.SplitHostPort(server)
-	if err != nil || host == "" {
-		host = server
-	}
-	return strings.ToLower(strings.Trim(host, "."))
-}
-
-// cleanupServices releases every resource Start acquired, including the
-// router's GeoIP mapping. It is used both on normal shutdown and on failed
-// startup, so any partially built engine leaves nothing behind.
+// cleanupServices releases every resource Start acquired. It is used both on
+// normal shutdown and on failed startup, so any partially built engine leaves
+// nothing behind.
 func (e *Engine) cleanupServices() {
 	if e.apiServer != nil {
 		_ = e.apiServer.Stop()
@@ -495,10 +452,7 @@ func (e *Engine) cleanupServices() {
 		e.sppManager = nil
 	}
 	e.upstream = nil
-	if e.router != nil {
-		e.router.Close()
-		e.router = nil
-	}
+	e.policy = nil
 	if e.collector != nil {
 		e.collector.Close()
 		e.collector = nil

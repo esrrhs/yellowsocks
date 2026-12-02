@@ -12,24 +12,24 @@
 [<img src="https://img.shields.io/github/actions/workflow/status/esrrhs/yellowsocks/go.yml?branch=master">](https://github.com/esrrhs/yellowsocks/actions)
 [![codecov](https://codecov.io/gh/esrrhs/yellowsocks/graph/badge.svg)](https://codecov.io/gh/esrrhs/yellowsocks)
 
-DNS, DoH, DoT, SOCKS5 and HTTP proxy. Domestic domains and private addresses go
-direct; everything else is forwarded to a remote
+DNS, DoH, DoT, SOCKS5 and HTTP proxy. Private, loopback and reserved addresses
+go direct; everything else is forwarded to a remote
 [SPP](https://github.com/esrrhs/spp) or
-[pingtunnel](https://github.com/esrrhs/pingtunnel) server, with domain, CIDR
-and GeoIP routing rules. Ships as Windows and macOS desktop apps and a Linux
-CLI over the same engine.
+[pingtunnel](https://github.com/esrrhs/pingtunnel) server. No domain tables,
+GeoIP lookups or country rules are built in. Ships as Windows and macOS desktop
+apps and a Linux CLI over the same engine.
 
 ## Windows GUI
 
 ![YellowSocks on Windows](windows/screenshot-home.png)
 
 - **One window for everything**: live connections, upload and download rates
-  with dials showing how close each sits to its all-time peak, routing modes,
-  and a 30-minute chart split domestic/foreign.
+  with dials showing how close each sits to its all-time peak, and a 30-minute
+  chart split domestic/foreign.
 - **System proxy** toggled with a guard that restores the previous setting when
   the engine stops; **TUN mode** captures games and CLI tools that ignore the
   system proxy through a Wintun adapter and fake-ip DNS.
-- **Tray and background**: start/stop, proxy, TUN and routing mode from the
+- **Tray and background**: start/stop, proxy and TUN from the
   menu; the window closes to the tray.
 - **Mutual restart**: a companion `yellowsocks-watchdog.exe` runs beside the
   app; if either process exits, the other brings it back within seconds. An
@@ -48,9 +48,9 @@ CLI over the same engine.
   ignore the system proxy. A privileged helper is installed once, so later
   starts do not ask for the administrator password again.
 - **One window for everything**: live connections with per-process names and
-  icons, rates, routing modes, the 30-minute domestic/foreign chart, a system
-  proxy guard, and per-node traffic and probes on the nodes page.
-- **Tray and background**: start/stop, proxy, TUN and routing mode from the
+  icons, rates, the 30-minute domestic/foreign chart, a system proxy guard,
+  and per-node traffic and probes on the nodes page.
+- **Tray and background**: start/stop, proxy and TUN from the
   menu; launch at login, single instance, and a watchdog that restarts the app
   within seconds if it disappears.
 - **Shared engine and UI** with the Windows client; settings, logs and

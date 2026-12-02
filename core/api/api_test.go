@@ -23,7 +23,6 @@ func (fakeInfo) APIInfo() SystemInfo {
 			HTTP:   "127.0.0.1:8080",
 			API:    "127.0.0.1:9090",
 		},
-		Router: RouterInfo{DirectDomains: 12, ProxyDomains: 3, GeoIP: true, SkipCountry: "CN"},
 		Nodes: []NodeInfo{
 			{Name: "node-a", Server: "1.2.3.4:8888", Proto: "tcp", Alive: true, Active: true},
 			{Name: "node-b", Server: "5.6.7.8:8888", Proto: "quic", Alive: false},
@@ -157,9 +156,6 @@ func TestStatus(t *testing.T) {
 	}
 	if out.Listeners.Socks5 != "127.0.0.1:1080" || out.Listeners.API != "127.0.0.1:9090" {
 		t.Fatalf("listeners = %+v", out.Listeners)
-	}
-	if out.Router.DirectDomains != 12 || !out.Router.GeoIP {
-		t.Fatalf("router = %+v", out.Router)
 	}
 	if len(out.Nodes) != 2 {
 		t.Fatalf("nodes = %+v", out.Nodes)

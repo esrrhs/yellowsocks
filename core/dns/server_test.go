@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/esrrhs/yellowsocks/core/router"
 	"github.com/miekg/dns"
 )
 
@@ -434,14 +433,12 @@ func startAAAAStub(t *testing.T) net.PacketConn {
 func TestAAAAFromDirectDNS(t *testing.T) {
 	pc := startAAAAStub(t)
 
-	rt := router.NewRouter()
-	defer rt.Close()
-	rt.AddDirectDomain("v6.example")
+	rt := newDirectHosts("v6.example")
 	s, err := NewServer(Config{
 		ListenAddr: "127.0.0.1:0",
 		DirectDNS:  pc.LocalAddr().String(),
 		DoHURL:     "http://127.0.0.1:1/dns-query",
-		Router:     rt,
+		Policy:     rt,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -469,14 +466,12 @@ func TestAAAAEmptyForDirectDomainInTUN(t *testing.T) {
 	// direct AAAA through: see TestAAAAFromDirectDNS).
 	pc := startAAAAStub(t)
 
-	rt := router.NewRouter()
-	defer rt.Close()
-	rt.AddDirectDomain("v6.example")
+	rt := newDirectHosts("v6.example")
 	s, err := NewServer(Config{
 		ListenAddr: "127.0.0.1:0",
 		DirectDNS:  pc.LocalAddr().String(),
 		DoHURL:     "http://127.0.0.1:1/dns-query",
-		Router:     rt,
+		Policy:     rt,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1204,14 +1199,10 @@ func TestDNSInboundTransportAwareTruncation(t *testing.T) {
 	go func() { _ = udpSrv.ActivateAndServe() }()
 	t.Cleanup(func() { _ = udpSrv.Shutdown() })
 
-	r := router.NewRouterWithOptions(router.Options{
-		DisableBuiltin: true,
-		DirectDomains:  []string{"big.example"},
-	})
-	defer r.Close()
+	r := newDirectHosts("big.example")
 
 	addr := freeUDPPort(t)
-	srv, err := NewServer(Config{ListenAddr: addr, DirectDNS: upstream, Router: r})
+	srv, err := NewServer(Config{ListenAddr: addr, DirectDNS: upstream, Policy: r})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1413,14 +1404,12 @@ func TestRejectUpstreamAnswerForAnotherQuestion(t *testing.T) {
 			}
 		}()
 
-		rt := router.NewRouter()
-		defer rt.Close()
-		rt.AddDirectDomain("mismatch.example")
+		rt := newDirectHosts("mismatch.example")
 		srv, err := NewServer(Config{
 			ListenAddr: "127.0.0.1:0",
 			DirectDNS:  pc.LocalAddr().String(),
 			DoHURL:     "http://127.0.0.1:1/dns-query",
-			Router:     rt,
+			Policy:     rt,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1505,14 +1494,12 @@ func TestFailureAnswersAreNotCachedOrReverseMapped(t *testing.T) {
 			}
 		}()
 
-		rt := router.NewRouter()
-		defer rt.Close()
-		rt.AddDirectDomain("fail.example")
+		rt := newDirectHosts("fail.example")
 		srv, err := NewServer(Config{
 			ListenAddr: "127.0.0.1:0",
 			DirectDNS:  pc.LocalAddr().String(),
 			DoHURL:     "http://127.0.0.1:1/dns-query",
-			Router:     rt,
+			Policy:     rt,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -14,7 +14,7 @@ import (
 	"github.com/esrrhs/gohome/network"
 	"github.com/esrrhs/yellowsocks/core/dns"
 	"github.com/esrrhs/yellowsocks/core/netdial"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
 
@@ -58,7 +58,7 @@ type Socks5Config struct {
 	ListenAddr string
 	Username   string
 	Password   string
-	Router     *router.Router
+	Policy     route.Policy
 	DNS        *dns.Server
 	Upstream   UpstreamProvider
 	// Stats records traffic per session. Nil disables accounting.
@@ -260,13 +260,13 @@ func readSocks5Addr(r io.Reader, atyp byte) (string, int, error) {
 	return canonicalHost(host), port, nil
 }
 
-func (s *Socks5Server) routeDecision(host string, port int) (router.RouteDecision, string) {
-	realHost := host
+func (s *Socks5Server) routeDecision(host string, port int) (direct bool, realHost string) {
+	realHost = host
 	// Parse the literal address before any DNS reverse-lookup: when host is an IP
-	// learned from one of our own answers, CIDR/GeoIP rules must still apply.
-	// Reparsing the learned domain would yield nil and silently bypass reserved-range
-	// and country routing (e.g. a domain resolving to 127.0.0.1 would then be
-	// sent through SPP instead of going direct).
+	// learned from one of our own answers, the policy must still see it.
+	// Reparsing the learned domain would yield nil and silently bypass
+	// reserved-range handling (e.g. a domain resolving to 127.0.0.1 would then
+	// be sent through SPP instead of going direct).
 	parsedIP := net.ParseIP(host)
 	if s.cfg.DNS != nil {
 		if d, ok := s.cfg.DNS.LookupDomainByIP(host); ok {
@@ -274,25 +274,24 @@ func (s *Socks5Server) routeDecision(host string, port int) (router.RouteDecisio
 		}
 	}
 
-	decision := router.Proxy
-	if s.cfg.Router != nil {
-		// A fake address has no real geography: route purely by the
-		// recovered domain so a reserved/GeoIP rule can never misclassify it
-		// as direct. Real learned IPs keep parsedIP so CIDR/GeoIP still apply.
-		ipForDecision := parsedIP
-		if s.cfg.DNS != nil && s.cfg.DNS.IsFakeIP(host) {
-			ipForDecision = nil
-		}
-		decision = s.cfg.Router.Decide(realHost, ipForDecision)
+	policy := s.cfg.Policy
+	if policy == nil {
+		policy = route.Fallback
 	}
-	return decision, realHost
+	// A fake address has no real geography: decide purely by the recovered
+	// domain. Real learned IPs keep parsedIP so reserved ranges still apply.
+	ipForDecision := parsedIP
+	if s.cfg.DNS != nil && s.cfg.DNS.IsFakeIP(host) {
+		ipForDecision = nil
+	}
+	return policy.Direct(realHost, ipForDecision), realHost
 }
 
 // beginSession registers a relay with the statistics collector. The returned
 // session is nil-safe: every method no-ops when statistics are disabled.
-func (s *Socks5Server) beginSession(p stats.Proto, client, host string, port int, decision router.RouteDecision) *stats.Session {
+func (s *Socks5Server) beginSession(p stats.Proto, client, host string, port int, direct bool) *stats.Session {
 	sd := stats.DecisionDirect
-	if decision == router.Proxy {
+	if !direct {
 		sd = stats.DecisionProxy
 	}
 	node := ""
@@ -313,30 +312,30 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		_ = s.cfg.DNS.ServeConn(clientConn)
 		return
 	}
-	decision, realHost := s.routeDecision(targetHost, targetPort)
+	direct, realHost := s.routeDecision(targetHost, targetPort)
 	// When a target reached us as an IP but we recovered its original domain
 	// (fake-ip from our DNS, or a learned mapping), proxy it by name so the
 	// upstream resolves remotely instead of dialing a possibly-blocked real
 	// IP. Direct connections keep the literal IP.
 	forwardHost := targetHost
-	if decision == router.Proxy && realHost != targetHost && net.ParseIP(realHost) == nil {
+	if !direct && realHost != targetHost && net.ParseIP(realHost) == nil {
 		forwardHost = realHost
 	}
 	targetAddr := joinDialAddr(targetHost, targetPort)
 	ruleStr := "Proxy (SPP)"
-	if decision == router.Direct {
+	if direct {
 		ruleStr = "Direct"
 	}
 
 	loggo.Info("[SOCKS5] TCP CONNECT %s -> %s (%s, Decision: %s)",
 		clientConn.RemoteAddr(), targetAddr, realHost, ruleStr)
 
-	sess := s.beginSession(stats.ProtoSOCKS5, addrString(clientConn.RemoteAddr()), realHost, targetPort, decision)
+	sess := s.beginSession(stats.ProtoSOCKS5, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)
 	defer sess.End(nil)
 	sess.SetAttributionTarget(targetHost)
 	attemptProcessAttribution(s.cfg.ProcessResolver, sess, clientConn.RemoteAddr(), targetHost, targetPort)
 
-	if decision == router.Direct {
+	if direct {
 		outConn, err := netdial.DialTimeout("tcp", targetAddr, 10*time.Second)
 		if err != nil {
 			loggo.Warn("[SOCKS5] Direct dial %s failed: %v", targetAddr, err)
@@ -639,9 +638,9 @@ func attemptProcessAttribution(res ProcessResolver, sess *stats.Session, clientA
 	}
 }
 
-// statsDecision converts a router decision into a statistics decision.
-func statsDecision(d router.RouteDecision) stats.Decision {
-	if d == router.Direct {
+// statsDecision converts a direct/proxy decision into a statistics decision.
+func statsDecision(direct bool) stats.Decision {
+	if direct {
 		return stats.DecisionDirect
 	}
 	return stats.DecisionProxy

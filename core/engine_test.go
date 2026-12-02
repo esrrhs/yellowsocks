@@ -51,9 +51,9 @@ func baseTestEngineConfig(sppAddr string) EngineConfig {
 	}
 }
 
-// A failed Start must release everything it allocated, including the router
-// (GeoIP mapping). Previously the router leaked, and a later Stop was a no-op
-// because running stayed false.
+// A failed Start must release everything it allocated, including the route
+// policy. Previously resources leaked, and a later Stop was a no-op because
+// running stayed false.
 func TestEngineStartFailureReleasesResources(t *testing.T) {
 	fakeSPP := startFakeSPPListener(t)
 
@@ -76,9 +76,9 @@ func TestEngineStartFailureReleasesResources(t *testing.T) {
 		!strings.Contains(err.Error(), "address already in use") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if e.router != nil || e.sppManager != nil || e.dnsServer != nil {
-		t.Fatalf("resources leaked after failed Start: router=%v spp=%v dns=%v",
-			e.router != nil, e.sppManager != nil, e.dnsServer != nil)
+	if e.policy != nil || e.sppManager != nil || e.dnsServer != nil {
+		t.Fatalf("resources leaked after failed Start: policy=%v spp=%v dns=%v",
+			e.policy != nil, e.sppManager != nil, e.dnsServer != nil)
 	}
 
 	// Stop after a failed Start must be a safe no-op.
@@ -92,13 +92,13 @@ func TestEngineStartFailureReleasesResources(t *testing.T) {
 	if err := e.Start(); err != nil {
 		t.Fatalf("restart after failed Start: %v", err)
 	}
-	if e.router == nil || e.sppManager == nil || e.dnsServer == nil {
+	if e.policy == nil || e.sppManager == nil || e.dnsServer == nil {
 		t.Fatal("resources missing after successful restart")
 	}
 	if err := e.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if e.router != nil || e.sppManager != nil || e.dnsServer != nil ||
+	if e.policy != nil || e.sppManager != nil || e.dnsServer != nil ||
 		e.socks5Server != nil || e.httpServer != nil {
 		t.Fatal("resources retained after Stop")
 	}
@@ -108,7 +108,7 @@ func TestEngineStartFailureReleasesResources(t *testing.T) {
 	}
 }
 
-// The no-upstream early return also used to leak the freshly built router.
+// The no-upstream early return must not leak the resources acquired before it.
 func TestEngineStartWithoutNodesCleansUp(t *testing.T) {
 	cfg := baseTestEngineConfig("")
 	cfg.SPPServer = ""
@@ -118,8 +118,8 @@ func TestEngineStartWithoutNodesCleansUp(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no SPP") {
 		t.Fatalf("want no-SPP error, got %v", err)
 	}
-	if e.router != nil {
-		t.Fatal("router leaked after no-SPP failure")
+	if e.policy != nil {
+		t.Fatal("policy leaked after no-SPP failure")
 	}
 	if err := e.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -183,16 +183,13 @@ func TestEngineStatisticsAPI(t *testing.T) {
 	addr := e.apiServer.Addr().String()
 	base := "http://" + addr
 
-	// Engine state reaches the API: listeners, routing rules and nodes.
+	// Engine state reaches the API: listeners and nodes.
 	info := e.APIInfo()
 	if info.Listeners.API != cfg.APIListen || info.Listeners.DNS != cfg.DNSListen {
 		t.Fatalf("listeners = %+v", info.Listeners)
 	}
 	if len(info.Nodes) != 1 || info.Nodes[0].Name != "n1" {
 		t.Fatalf("nodes = %+v", info.Nodes)
-	}
-	if info.Router.DirectDomains == 0 {
-		t.Fatal("built-in direct domains missing from router info")
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/overview", nil)

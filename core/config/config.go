@@ -45,13 +45,6 @@ type FileConfig struct {
 	// IPv6 enables IPv6 destinations through SPP (default false).
 	IPv6 *bool `json:"ipv6" yaml:"ipv6"`
 
-	DirectDomains    []string `json:"direct_domains" yaml:"direct_domains"`
-	DirectCIDRs      []string `json:"direct_cidrs" yaml:"direct_cidrs"`
-	GeoIPFile        string   `json:"geoip_file" yaml:"geoip_file"`
-	ChinaDomainsFile string   `json:"china_domains" yaml:"china_domains"`
-	GFWDomainsFile   string   `json:"gfw_domains" yaml:"gfw_domains"`
-	SkipCountry      string   `json:"skip_country" yaml:"skip_country"`
-
 	// Statistics HTTP API
 	APIListen string `json:"api_listen" yaml:"api_listen"`
 	// APIToken is the admin token. Keep it on the reverse proxy or on the
@@ -187,25 +180,6 @@ func (f *FileConfig) MergeWithEngineConfig(base core.EngineConfig) core.EngineCo
 
 	if f.IPv6 != nil {
 		res.EnableIPv6 = *f.IPv6
-	}
-
-	if len(f.DirectDomains) > 0 {
-		res.DirectDomains = f.DirectDomains
-	}
-	if len(f.DirectCIDRs) > 0 {
-		res.DirectCIDRs = f.DirectCIDRs
-	}
-	if f.GeoIPFile != "" {
-		res.GeoIPFile = f.GeoIPFile
-	}
-	if f.ChinaDomainsFile != "" {
-		res.ChinaDomainsFile = f.ChinaDomainsFile
-	}
-	if f.GFWDomainsFile != "" {
-		res.GFWDomainsFile = f.GFWDomainsFile
-	}
-	if f.SkipCountry != "" {
-		res.SkipCountry = f.SkipCountry
 	}
 
 	if f.APIListen != "" {

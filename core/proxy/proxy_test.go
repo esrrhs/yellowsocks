@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/esrrhs/gohome/network"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
 
@@ -163,15 +163,13 @@ func TestSocks5TCP_DirectAndProxy(t *testing.T) {
 	upstreamAddr, cleanupUpstream := startMockUpstreamSocks5(t)
 	defer cleanupUpstream()
 
-	// 3. Configure router: 127.0.0.1 is Direct, external.example is Proxy
-	r := router.NewRouter()
-	defer r.Close()
-	r.AddProxyDomain("proxy.example")
+	// 3. Configure Policy: 127.0.0.1 is Direct, external.example is Proxy
+	r := route.NewDefault()
 
 	// 4. Start YellowSocks SOCKS5 Server
 	s5Server := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := s5Server.Start(); err != nil {
@@ -240,12 +238,11 @@ func TestSocks5UDP_DirectAndProxy(t *testing.T) {
 	upstreamAddr, cleanupUpstream := startMockUpstreamSocks5(t)
 	defer cleanupUpstream()
 
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 
 	s5Server := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := s5Server.Start(); err != nil {
@@ -337,10 +334,9 @@ func TestSocks5UDPDirectEvenWhenRouteSaysProxy(t *testing.T) {
 		}
 	}()
 
-	r := router.NewRouterWithOptions(router.Options{ProxyDomains: []string{"localhost"}})
-	defer r.Close()
-	if got := r.Decide("localhost", nil); got != router.Proxy {
-		t.Fatalf("router decision for localhost = %v, want Proxy", got)
+	r := route.NewDefault()
+	if r.Direct("localhost", nil) {
+		t.Fatal("localhost must proxy: the mock upstream resolves it for this test")
 	}
 
 	upstreamAddr, cleanupUpstream := startMockUpstreamSocks5(t)
@@ -348,7 +344,7 @@ func TestSocks5UDPDirectEvenWhenRouteSaysProxy(t *testing.T) {
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: upstreamAddr},
 	})
 	if err := s5.Start(); err != nil {
@@ -419,15 +415,14 @@ func TestHTTPProxy_ConnectAndStandard(t *testing.T) {
 		_ = ts.Serve(httpL)
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 
 	// 2. Start HTTP proxy server with auth
 	httpProxy := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
 		Username:   "user",
 		Password:   "pass",
-		Router:     r,
+		Policy:     r,
 	})
 	if err := httpProxy.Start(); err != nil {
 		t.Fatalf("http proxy start failed: %v", err)
@@ -520,14 +515,13 @@ func TestHTTPStandardRequestGetsProcessAttribution(t *testing.T) {
 	go func() { _ = ts.Serve(httpL) }()
 	defer ts.Close()
 
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 	c := stats.New(stats.Config{})
 	defer c.Close()
 	fake := &fakeProcessResolver{}
 	httpProxy := NewHTTPServer(HTTPConfig{
 		ListenAddr:      "127.0.0.1:0",
-		Router:          r,
+		Policy:          r,
 		Stats:           c,
 		ProcessResolver: fake,
 	})
@@ -616,9 +610,8 @@ func TestSocks5IPv6TCPAndUDP(t *testing.T) {
 		}
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "[::1]:0", Router: r})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "[::1]:0", Policy: r})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -706,13 +699,12 @@ func TestSocks5IPv6RejectionOnProxy(t *testing.T) {
 	mockUpstreamAddr, stopMock := startMockUpstreamSocks5(t)
 	defer stopMock()
 
-	// Default router: all unknown non-China destinations route to Proxy (SPP)
-	r := router.NewRouter()
-	defer r.Close()
+	// Default Policy: all unknown non-China destinations route to Proxy (SPP)
+	r := route.NewDefault()
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: mockUpstreamAddr},
 	})
 	if err := s5.Start(); err != nil {
@@ -745,12 +737,11 @@ func TestHTTPProxyIPv6Rejection(t *testing.T) {
 	mockUpstreamAddr, stopMock := startMockUpstreamSocks5(t)
 	defer stopMock()
 
-	r := router.NewRouter()
-	defer r.Close()
+	r := route.NewDefault()
 
 	httpSrv := NewHTTPServer(HTTPConfig{
 		ListenAddr: "127.0.0.1:0",
-		Router:     r,
+		Policy:     r,
 		Upstream:   &mockUpstream{addr: mockUpstreamAddr},
 	})
 	if err := httpSrv.Start(); err != nil {
@@ -819,9 +810,8 @@ func TestSocks5IdleTimeoutReclaimsConnection(t *testing.T) {
 	echoAddr, stopEcho := startEchoTCP(t)
 	defer stopEcho()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r, IdleTimeout: 200 * time.Millisecond})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r, IdleTimeout: 200 * time.Millisecond})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -853,9 +843,8 @@ func TestSocks5ActiveTrafficSurvivesIdleTimeout(t *testing.T) {
 	echoAddr, stopEcho := startEchoTCP(t)
 	defer stopEcho()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r, IdleTimeout: 200 * time.Millisecond})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r, IdleTimeout: 200 * time.Millisecond})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -914,9 +903,8 @@ func TestSocks5OneWayStreamSurvivesIdleTimeout(t *testing.T) {
 		}(c)
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r, IdleTimeout: 500 * time.Millisecond})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r, IdleTimeout: 500 * time.Millisecond})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -957,9 +945,8 @@ func TestHTTPConnectPreservesCoalescedTunnelBytes(t *testing.T) {
 	echoAddr, stopEcho := startEchoTCP(t)
 	defer stopEcho()
 
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1016,9 +1003,8 @@ func TestSocks5UDPRejectsSpoofedSource(t *testing.T) {
 		}
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1102,9 +1088,8 @@ func TestSocks5UDPRejectsSpoofedDirectUpstream(t *testing.T) {
 		}
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1192,10 +1177,8 @@ func TestSocks5UDPDomainTargetSharesResolvedEndpoint(t *testing.T) {
 		t.Skipf("localhost does not resolve to an IPv4 address: %v", err)
 	}
 
-	r := router.NewRouter()
-	defer r.Close()
-	r.AddDirectDomain("localhost")
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1288,9 +1271,8 @@ func startRawHTTPBackend(t *testing.T) (string, func() string) {
 // is rewritten to origin form, but Host is preserved verbatim so name-based
 // backends (nginx vhosts, CDNs) do not answer 400.
 func TestHTTPProxyForwardsHostHeader(t *testing.T) {
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1352,9 +1334,8 @@ func TestHTTPProxyForwardsHostHeader(t *testing.T) {
 // limit. The head is now capped at 1 MiB and rejected with 400 before the
 // proxy contacts any upstream.
 func TestHTTPProxyRejectsOversizedHead(t *testing.T) {
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1419,9 +1400,8 @@ func TestHTTPProxyRejectsOversizedHead(t *testing.T) {
 
 // A request whose head stays just under the 1 MiB cap must still be proxied.
 func TestHTTPProxyAcceptsHeadNearLimit(t *testing.T) {
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1494,9 +1474,8 @@ func startCountingHTTPBackend(t *testing.T) (string, *int32) {
 // bare CR inside a header line is forwarded as a second line and can inject
 // a header there. Both must be answered with 400 and never reach an upstream.
 func TestHTTPProxyRejectsMalformedRequestLine(t *testing.T) {
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1574,9 +1553,8 @@ func TestHTTPProxyRejectsMalformedRequestLine(t *testing.T) {
 // 1..65535 is a malformed request: answering 400 is correct, and dialing
 // "host:99999" just to fail is not.
 func TestHTTPProxyRejectsOutOfRangePort(t *testing.T) {
-	r := router.NewRouter()
-	defer r.Close()
-	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Router: r})
+	r := route.NewDefault()
+	hp := NewHTTPServer(HTTPConfig{ListenAddr: "127.0.0.1:0", Policy: r})
 	if err := hp.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1650,9 +1628,8 @@ func TestRelayWriteDeadlineBoundsStalledPeer(t *testing.T) {
 		}
 	}()
 
-	r := router.NewRouter()
-	defer r.Close()
-	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Router: r, IdleTimeout: 300 * time.Millisecond})
+	r := route.NewDefault()
+	s5 := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0", Policy: r, IdleTimeout: 300 * time.Millisecond})
 	if err := s5.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1899,11 +1876,11 @@ func TestRelayNarrowPipeSlowUploadAndDownload(t *testing.T) {
 	targetPort, _ := strconv.Atoi(targetPortStr)
 	targetAddr := net.JoinHostPort("localhost", targetPortStr)
 
-	r := proxyRouterWithLocalhost(t)
+	r := proxyRoutePolicy(t)
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr:  "127.0.0.1:0",
-		Router:      r,
+		Policy:      r,
 		Upstream:    upstream,
 		IdleTimeout: idleWindow,
 	})
@@ -1914,7 +1891,7 @@ func TestRelayNarrowPipeSlowUploadAndDownload(t *testing.T) {
 
 	hp := NewHTTPServer(HTTPConfig{
 		ListenAddr:  "127.0.0.1:0",
-		Router:      r,
+		Policy:      r,
 		Upstream:    upstream,
 		IdleTimeout: idleWindow,
 	})
@@ -2097,11 +2074,11 @@ func TestE2E_LargeStream_1GB_UploadAndDownload(t *testing.T) {
 	_, targetPortStr, _ := net.SplitHostPort(rawTargetAddr)
 	targetPort, _ := strconv.Atoi(targetPortStr)
 
-	r := proxyRouterWithLocalhost(t)
+	r := proxyRoutePolicy(t)
 
 	s5 := NewSocks5Server(Socks5Config{
 		ListenAddr:  "127.0.0.1:0",
-		Router:      r,
+		Policy:      r,
 		Upstream:    upstream,
 		IdleTimeout: 2 * time.Second,
 	})

@@ -21,7 +21,7 @@ import type { MsgKey } from "../i18n";
 // overwritten by a save from this one.
 
 type Form = Record<string, any>;
-type GroupId = "listen" | "dns" | "routing" | "auth" | "api";
+type GroupId = "listen" | "dns" | "auth" | "api";
 
 interface Group {
   id: GroupId;
@@ -36,11 +36,6 @@ const groups: Group[] = [
     keys: ["socks5_listen", "http_listen", "dns_listen", "doh_listen", "dot_listen", "ipv6"],
   },
   { id: "dns", titleKey: "settings.sectionDns", keys: ["direct_dns", "doh_url"] },
-  {
-    id: "routing",
-    titleKey: "settings.sectionRouting",
-    keys: ["direct_domains", "direct_cidrs", "skip_country", "geoip_file", "china_domains", "gfw_domains"],
-  },
   {
     id: "auth",
     titleKey: "settings.sectionTls",
@@ -110,7 +105,6 @@ async function load() {
 // answered by comparing against the same conversion instead of a second,
 // drifting copy of the defaults.
 function formFromDoc(d: Record<string, unknown>): Form {
-  const lines = (v: unknown) => (Array.isArray(v) ? v.join("\n") : (v as string) ?? "");
   return {
     socks5_listen: (d.socks5_listen as string) ?? "",
     http_listen: (d.http_listen as string) ?? "",
@@ -124,12 +118,6 @@ function formFromDoc(d: Record<string, unknown>): Form {
     tls_key: (d.tls_key as string) ?? "",
     direct_dns: (d.direct_dns as string) ?? "",
     doh_url: (d.doh_url as string) ?? "",
-    direct_domains: lines(d.direct_domains),
-    direct_cidrs: lines(d.direct_cidrs),
-    skip_country: (d.skip_country as string) ?? "",
-    geoip_file: (d.geoip_file as string) ?? "",
-    china_domains: (d.china_domains as string) ?? "",
-    gfw_domains: (d.gfw_domains as string) ?? "",
     api_listen: (d.api_listen as string) ?? "",
     api_token: (d.api_token as string) ?? "",
     api_readonly_token: (d.api_readonly_token as string) ?? "",
@@ -154,9 +142,6 @@ function parseDoc() {
 // Writers turn one form field into one document key. Only a handful need a
 // conversion (numbers, line lists, switches); everything else is copied as-is
 // and removed when emptied.
-const splitLines = (v: string) =>
-  v.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-
 function setKey(out: Record<string, unknown>, key: string, v: unknown) {
   const empty =
     v === "" || v === undefined || v === null ||
@@ -175,8 +160,6 @@ const writers: Record<string, (out: Record<string, unknown>, f: Form) => void> =
     if (v === undefined || v === null || v === "") delete out.stats_history_hours;
     else out.stats_history_hours = Number(v);
   },
-  direct_domains: (out, f) => setKey(out, "direct_domains", splitLines(f.direct_domains ?? "")),
-  direct_cidrs: (out, f) => setKey(out, "direct_cidrs", splitLines(f.direct_cidrs ?? "")),
   ipv6: (out, f) => setKey(out, "ipv6", f.ipv6 === true),
   api_dashboard: (out, f) => setKey(out, "api_dashboard", f.api_dashboard === true),
   api_pprof: (out, f) => setKey(out, "api_pprof", f.api_pprof === true),
@@ -317,24 +300,6 @@ onMounted(load);
           <input v-model="form.direct_dns" placeholder="1.1.1.1:53" />
           <label>{{ t("settings.dohUrl") }} <code>doh_url</code></label>
           <input v-model="form.doh_url" placeholder="https://1.1.1.1/dns-query" />
-        </div>
-      </div>
-
-      <div v-else-if="group === 'routing'" class="card section">
-        <h3>{{ t("settings.sectionRouting") }}</h3>
-        <div class="form-grid">
-          <label>{{ t("settings.directDomains") }} <code>direct_domains</code></label>
-          <textarea v-model="form.direct_domains" class="mini-editor" :placeholder="t('settings.ph.domains')"></textarea>
-          <label>{{ t("settings.directCidrs") }} <code>direct_cidrs</code></label>
-          <textarea v-model="form.direct_cidrs" class="mini-editor" :placeholder="t('settings.ph.cidrs')"></textarea>
-          <label>{{ t("settings.skipCountry") }} <code>skip_country</code></label>
-          <input v-model="form.skip_country" :placeholder="t('settings.ph.skipCountry')" />
-          <label>{{ t("settings.geoipFile") }} <code>geoip_file</code></label>
-          <input v-model="form.geoip_file" :placeholder="t('settings.ph.geoipPath')" />
-          <label>{{ t("settings.chinaDomains") }} <code>china_domains</code></label>
-          <input v-model="form.china_domains" />
-          <label>{{ t("settings.gfwDomains") }} <code>gfw_domains</code></label>
-          <input v-model="form.gfw_domains" />
         </div>
       </div>
 

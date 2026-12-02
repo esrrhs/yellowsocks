@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/esrrhs/yellowsocks/core/router"
 	"github.com/miekg/dns"
 )
 
@@ -78,14 +77,12 @@ func unpackA(t *testing.T, payload []byte) (string, *dns.Msg) {
 
 func TestFakeIPTUNModeAllocatesAndRecovers(t *testing.T) {
 	upstream := localUDPResolver(t)
-	rt := router.NewRouter()
-	defer rt.Close()
-	rt.AddDirectDomain("direct.example")
+	rt := newDirectHosts("direct.example")
 
 	s, err := NewServer(Config{
 		ListenAddr: "127.0.0.1:0",
 		DirectDNS:  upstream,
-		Router:     rt,
+		Policy:     rt,
 	})
 	if err != nil {
 		t.Fatal(err)

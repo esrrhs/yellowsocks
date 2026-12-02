@@ -8,14 +8,12 @@ import {
   GetLifetimeStats,
   GetOverview,
   GetProxyGuard,
-  GetProxyMode,
   GetSeries,
   GetSystemProxy,
   GetTunMode,
   SetAutoStartCore,
   SetLaunchAtLogin,
   SetProxyGuard,
-  SetProxyMode,
   SetSystemProxy,
   SetTunMode,
 } from "../../wailsjs/go/guiapp/App";
@@ -32,7 +30,6 @@ const actionError = ref("");
 const autoStart = ref(false);
 const launchAtLogin = ref(false);
 const tunMode = ref(false);
-const proxyMode = ref("rule");
 const probe = ref<guiapp.ProbeReport | null>(null);
 const proxyGuard = ref(false);
 
@@ -70,19 +67,17 @@ async function refresh() {
 // visible cascade: the status dot, then the proxy chip, then launch-at-login
 // (which shells out to PowerShell and took ~1s on its own), then the traffic.
 async function bootstrap() {
-  const [st, sysProxy, auto, login, tun, mode, guard] = await Promise.all([
+  const [st, sysProxy, auto, login, tun, guard] = await Promise.all([
     EngineStatus().catch(() => null),
     GetSystemProxy().catch(() => null),
     GetAutoStartCore().catch(() => null),
     GetLaunchAtLogin().catch(() => null),
     GetTunMode().catch(() => null),
-    GetProxyMode().catch(() => null),
     GetProxyGuard().catch(() => null),
   ]);
   if (st) {
     status.value = new guiapp.EngineStatus(st);
     tunMode.value = !!(st.tun ?? tun);
-    if (st.proxy_mode) proxyMode.value = st.proxy_mode;
     autoStart.value = !!(st.auto_start_core ?? auto);
     launchAtLogin.value = !!(st.launch_at_login ?? login);
     proxyGuard.value = !!(st.proxy_guard ?? guard);
@@ -91,7 +86,6 @@ async function bootstrap() {
   if (auto !== null) autoStart.value = auto;
   if (login !== null) launchAtLogin.value = login;
   if (tun !== null && !st) tunMode.value = tun;
-  if (mode) proxyMode.value = mode;
   if (guard !== null) proxyGuard.value = guard;
   // The backend probes on its own clock and pushes reports as events; this
   // read only fills the strip with the newest cached report at boot so it
@@ -151,19 +145,6 @@ async function toggleProxyGuard() {
   actionError.value = "";
   try {
     await SetProxyGuard(!proxyGuard.value);
-    proxyGuard.value = await GetProxyGuard();
-  } catch (e: any) {
-    actionError.value = errText(e);
-  }
-}
-
-async function setMode(mode: string) {
-  actionError.value = "";
-  try {
-    await SetProxyMode(mode);
-    // Read back rather than assume: the backend normalises unknown values and
-    // emits the status event at the same time.
-    proxyMode.value = await GetProxyMode();
     proxyGuard.value = await GetProxyGuard();
   } catch (e: any) {
     actionError.value = errText(e);
@@ -262,7 +243,6 @@ onMounted(async () => {
   offStatus = EventsOn("engine:status", (st: guiapp.EngineStatus) => {
     status.value = new guiapp.EngineStatus(st);
     tunMode.value = !!st.tun;
-    if (st.proxy_mode) proxyMode.value = st.proxy_mode;
     // The option chips ride along on the event now, so nothing has to ask for
     // them again: each ask was a round trip, and the launch-at-login one was a
     // PowerShell launch -- that is what kept the chip dark for a second.
@@ -501,36 +481,9 @@ function capRate(v?: number | null): string {
 <template>
   <section class="page">
     <div class="mode-row">
-      <span class="mode-label">{{ t("mode.label") }}</span>
-      <div class="seg">
-        <button :class="{ active: proxyMode === 'rule' }" @click="setMode('rule')">
-          {{ t("mode.rule") }}
-        </button>
-        <button
-          :class="{ active: proxyMode === 'global' }"
-          @click="setMode('global')"
-        >
-          {{ t("mode.global") }}
-        </button>
-        <button
-          :class="{ active: proxyMode === 'direct' }"
-          @click="setMode('direct')"
-        >
-          {{ t("mode.direct") }}
-        </button>
-      </div>
       <span class="mode-exit" v-if="exitShown">
         <i class="dot on"></i>
         <span>{{ exitText }}</span>
-      </span>
-      <span class="mode-hint">
-        {{
-          proxyMode === "rule"
-            ? t("mode.ruleHint")
-            : proxyMode === "global"
-              ? t("mode.globalHint")
-              : t("mode.directHint")
-        }}
       </span>
     </div>
 

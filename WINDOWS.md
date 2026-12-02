@@ -70,15 +70,7 @@ engine is running. Engine failures are reported on the Home page, not here.
 
 ## Home
 
-**Routing mode** — a segmented control picks how the engine decides:
-
-| Mode | Behavior |
-| --- | --- |
-| Rules | Domestic direct, international proxied: rules, GeoIP and domain lists decide per destination (the default). |
-| Global | Everything except LAN and loopback goes through the upstream. |
-| Direct | Everything goes out directly, no proxy; useful to compare or to keep the port layout while bypassing. |
-
-When the self-check has seen a working exit, a chip next to the mode shows
+When the self-check has seen a working exit, a chip shows
 `Exit {latency} · {IP} · {country} · {city}` — the address your proxied traffic
 actually leaves from, measured through the real path.
 
@@ -189,7 +181,6 @@ every save.
 | --- | --- |
 | Local listeners | Allow LAN access (single checkbox flipping the listen hosts between loopback and `0.0.0.0`), SOCKS5 / HTTP / DNS / DoH / DoT listen addresses, IPv6 egress. |
 | DNS upstream | Direct DNS, remote DoH URL. |
-| Routing | Direct domains, direct CIDRs, skip countries, GeoIP database, domestic domain list, GFW domain list. |
 | Auth and TLS | Proxy username/password, DoT certificate and key. |
 | API and statistics | API listen address, API token, read-only token, pprof switch, embedded dashboard switch, statistics file, history hours, log level. |
 
@@ -228,8 +219,7 @@ the window reads — it cannot disagree with the window:
 - Two disabled status lines: the current `↓ rate  ↑ rate` and the active
   connection count.
 - Show main window (a left click on the icon does the same), Start/Stop proxy,
-  System transparent proxy, TUN mode toggles, the routing mode as a checked
-  submenu (Rules/Global/Direct), and Quit.
+  System transparent proxy and TUN mode toggles, and Quit.
 - The tooltip carries the live rates, and the exit address once the self-check
   has seen one — "is my traffic leaving from where the rules promise" is
   answerable without opening the window.
@@ -271,8 +261,8 @@ launchers and CLI tools that ignore the system proxy are proxied too.
 
 - **How it works.** tun2socks creates the adapter and forwards every captured
   flow into the engine's own SOCKS5 inbound — the same path a manually
-  configured application would take. All routing decisions (rules, GeoIP,
-  per-node failover) stay in the engine.
+  configured application would take. All routing decisions (reserved-range
+  bypass, per-node failover) stay in the engine.
 - **Names, not addresses.** Proxied domains are answered from the fake-ip pool
   `198.18.0.0/15`; when the application connects to that address, the engine
   recovers the domain and forwards *the name* to the upstream SOCKS5, which
@@ -369,7 +359,7 @@ Everything lives in the data directory (next to the exe, or
 | File | Purpose |
 | --- | --- |
 | `config.yaml` | The engine configuration, identical in format to the CLI's. |
-| `settings.json` | UI/launcher state: system proxy and guard intent, TUN intent, auto-start, launch-at-login, routing mode, persisted language (English only). |
+| `settings.json` | UI/launcher state: system proxy and guard intent, TUN intent, auto-start, launch-at-login, persisted language (English only). |
 | `stats.json` | The permanent traffic record behind the Statistics page. |
 | `yellowsocks-gui_{LEVEL}_{date}.log` | Application log (INFO/WARN/ERROR files, one set per day). |
 | `yellowsocks-gui.stderr` | Raw tun2socks output (flow-level debug lines). |

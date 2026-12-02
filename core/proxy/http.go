@@ -17,7 +17,7 @@ import (
 	"github.com/esrrhs/gohome/network"
 	"github.com/esrrhs/yellowsocks/core/dns"
 	"github.com/esrrhs/yellowsocks/core/netdial"
-	"github.com/esrrhs/yellowsocks/core/router"
+	"github.com/esrrhs/yellowsocks/core/route"
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
 
@@ -57,7 +57,7 @@ type HTTPConfig struct {
 	ListenAddr string
 	Username   string
 	Password   string
-	Router     *router.Router
+	Policy     route.Policy
 	DNS        *dns.Server
 	Upstream   UpstreamProvider
 	// Stats records traffic per session. Nil disables accounting.
@@ -376,9 +376,9 @@ func (s *HTTPServer) parseTarget(method, rawURI, hostHeader string) (string, int
 	return canonicalHost(host), port
 }
 
-func (s *HTTPServer) routeDecision(host string, port int) (router.RouteDecision, string) {
-	realHost := host
-	// Keep the literal IP even after a DNS reverse-lookup so CIDR/GeoIP rules
+func (s *HTTPServer) routeDecision(host string, port int) (direct bool, realHost string) {
+	realHost = host
+	// Keep the literal IP even after a DNS reverse-lookup so reserved ranges
 	// still apply when the host was learned from one of our own DNS answers.
 	parsedIP := net.ParseIP(host)
 	if s.cfg.DNS != nil {
@@ -387,23 +387,23 @@ func (s *HTTPServer) routeDecision(host string, port int) (router.RouteDecision,
 		}
 	}
 
-	decision := router.Proxy
-	if s.cfg.Router != nil {
-		// A fake address has no real geography: route purely by the recovered
-		// domain so reserved/GeoIP rules can never misclassify it as direct.
-		ipForDecision := parsedIP
-		if s.cfg.DNS != nil && s.cfg.DNS.IsFakeIP(host) {
-			ipForDecision = nil
-		}
-		decision = s.cfg.Router.Decide(realHost, ipForDecision)
+	policy := s.cfg.Policy
+	if policy == nil {
+		policy = route.Fallback
 	}
-	return decision, realHost
+	// A fake address has no real geography: decide purely by the recovered
+	// domain.
+	ipForDecision := parsedIP
+	if s.cfg.DNS != nil && s.cfg.DNS.IsFakeIP(host) {
+		ipForDecision = nil
+	}
+	return policy.Direct(realHost, ipForDecision), realHost
 }
 
 // beginSession registers a relay with the statistics collector. The returned
 // session is nil-safe: every method no-ops when statistics are disabled.
-func (s *HTTPServer) beginSession(p stats.Proto, client, host string, port int, decision router.RouteDecision) *stats.Session {
-	sd := statsDecision(decision)
+func (s *HTTPServer) beginSession(p stats.Proto, client, host string, port int, direct bool) *stats.Session {
+	sd := statsDecision(direct)
 	node := ""
 	if sd == stats.DecisionProxy && s.cfg.ActiveNode != nil {
 		node = s.cfg.ActiveNode()
@@ -413,17 +413,17 @@ func (s *HTTPServer) beginSession(p stats.Proto, client, host string, port int, 
 
 func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, targetHost string, targetPort int) {
 	targetHost = canonicalHost(targetHost)
-	decision, realHost := s.routeDecision(targetHost, targetPort)
+	direct, realHost := s.routeDecision(targetHost, targetPort)
 	// When a target reached us as an IP but we recovered its original domain,
 	// proxy it by name so the upstream resolves remotely instead of dialing a
 	// possibly-blocked real IP (mirrors the SOCKS5 CONNECT path).
 	forwardHost := targetHost
-	if decision == router.Proxy && realHost != targetHost && net.ParseIP(realHost) == nil {
+	if !direct && realHost != targetHost && net.ParseIP(realHost) == nil {
 		forwardHost = realHost
 	}
 	targetAddr := joinDialAddr(targetHost, targetPort)
 	ruleStr := "Proxy (SPP)"
-	if decision == router.Direct {
+	if direct {
 		ruleStr = "Direct"
 	}
 
@@ -434,12 +434,12 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 	loggo.Info("[HTTP Proxy] CONNECT %s -> %s (%s, Decision: %s)",
 		clientConn.RemoteAddr(), targetAddr, realHost, ruleStr)
 
-	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, decision)
+	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)
 	defer sess.End(nil)
 	sess.SetAttributionTarget(targetHost)
 	attemptProcessAttribution(s.cfg.ProcessResolver, sess, clientConn.RemoteAddr(), targetHost, targetPort)
 
-	if decision == router.Direct {
+	if direct {
 		targetConn, err := netdial.DialTimeout("tcp", targetAddr, 10*time.Second)
 		if err != nil {
 			loggo.Warn("[HTTP Proxy] Direct dial %s failed: %v", targetAddr, err)
@@ -546,17 +546,17 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 
 func (s *HTTPServer) handleStandardHTTP(clientConn net.Conn, br *bufio.Reader, method, rawURI, protoVer string, hostSeen bool, rawHeaders []string, targetHost string, targetPort int) {
 	targetHost = canonicalHost(targetHost)
-	decision, realHost := s.routeDecision(targetHost, targetPort)
+	direct, realHost := s.routeDecision(targetHost, targetPort)
 	targetAddr := joinDialAddr(targetHost, targetPort)
 	ruleStr := "Proxy (SPP)"
-	if decision == router.Direct {
+	if direct {
 		ruleStr = "Direct"
 	}
 
 	loggo.Info("[HTTP Proxy] %s %s -> %s (%s, Decision: %s)",
 		method, rawURI, targetAddr, realHost, ruleStr)
 
-	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, decision)
+	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)
 	defer sess.End(nil)
 	sess.SetAttributionTarget(targetHost)
 	attemptProcessAttribution(s.cfg.ProcessResolver, sess, clientConn.RemoteAddr(), targetHost, targetPort)
@@ -593,7 +593,7 @@ func (s *HTTPServer) handleStandardHTTP(clientConn net.Conn, br *bufio.Reader, m
 	var err error
 	var proxyNodeName string
 
-	if decision == router.Direct {
+	if direct {
 		targetConn, err = netdial.DialTimeout("tcp", targetAddr, 10*time.Second)
 		if err != nil {
 			sess.Fail(fmt.Errorf("direct dial %s: %w", targetAddr, err))

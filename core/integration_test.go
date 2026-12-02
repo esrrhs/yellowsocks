@@ -107,7 +107,7 @@ func TestEngineFullIntegration(t *testing.T) {
 		TLSCertFile:   certFile,
 		TLSKeyFile:    keyFile,
 		DirectDNS:     directDNS,
-		DirectDomains: []string{"yellowsocks.io"},
+		RoutePolicy:   suffixDirectPolicy{suffix: "yellowsocks.io"},
 		Socks5Listen:  socks5Port,
 		HTTPListen:    httpPort,
 	}
