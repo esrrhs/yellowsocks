@@ -1038,11 +1038,60 @@ func TestDoHHTTPRejectsOversizedGET(t *testing.T) {
 	}
 }
 
+// listenLocalUDPTCP binds UDP and TCP on the same loopback ephemeral port.
+// Binding UDP with :0 first, then TCP on that port, avoids Windows
+// excluded-port WSAEACCES failures that happen when a TCP :0 port is
+// closed and later reused for UDP.
+func listenLocalUDPTCP(t *testing.T) (net.PacketConn, net.Listener, string) {
+	t.Helper()
+	var last error
+	for range 32 {
+		udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("udp listen: %v", err)
+		}
+		addr := udpConn.LocalAddr().String()
+		tcpLn, err := net.Listen("tcp", addr)
+		if err == nil {
+			return udpConn, tcpLn, addr
+		}
+		last = err
+		_ = udpConn.Close()
+	}
+	t.Fatalf("udp+tcp listen on same port: %v", last)
+	return nil, nil, ""
+}
+
+// listenLocalUDPOnly binds loopback UDP on an ephemeral port and leaves TCP
+// on that port unused, so a TCP dial is refused. Like listenLocalUDPTCP it
+// binds UDP with :0 first to avoid Windows excluded-port WSAEACCES failures.
+func listenLocalUDPOnly(t *testing.T) (net.PacketConn, string) {
+	t.Helper()
+	var last error
+	for range 32 {
+		udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("udp listen: %v", err)
+		}
+		addr := udpConn.LocalAddr().String()
+		// Confirm TCP is free, then release it so fallback dials are refused.
+		tcpLn, err := net.Listen("tcp", addr)
+		if err != nil {
+			last = err
+			_ = udpConn.Close()
+			continue
+		}
+		_ = tcpLn.Close()
+		return udpConn, addr
+	}
+	t.Fatalf("udp listen with free tcp port: %v", last)
+	return nil, ""
+}
+
 // startTruncatingUDPDNS serves the same address over UDP and TCP: UDP always
 // returns a truncated (TC) empty answer, TCP returns the full answer.
 func startTruncatingUDPDNS(t *testing.T, fullAnswer *dns.Msg) string {
 	t.Helper()
-	addr := reserveFreeTCPPort(t)
 
 	h := dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 		resp := new(dns.Msg)
@@ -1055,14 +1104,7 @@ func startTruncatingUDPDNS(t *testing.T, fullAnswer *dns.Msg) string {
 		_ = w.WriteMsg(resp)
 	})
 
-	udpConn, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		t.Fatalf("udp listen: %v", err)
-	}
-	tcpLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("tcp listen: %v", err)
-	}
+	udpConn, tcpLn, addr := listenLocalUDPTCP(t)
 
 	udpSrv := &dns.Server{PacketConn: udpConn.(*net.UDPConn), Net: "udp", Handler: h}
 	tcpSrv := &dns.Server{Listener: tcpLn, Net: "tcp", Handler: h}
@@ -1114,11 +1156,7 @@ func TestResolveDirectRetriesTCPOnTruncation(t *testing.T) {
 //   - over an inbound TCP/DoH session a truncated reply is invalid
 //     (RFC 7766), so the lookup must fail instead of carrying the TC bit.
 func TestResolveDirectTruncatedTCPFallbackFailure(t *testing.T) {
-	addr := reserveFreeTCPPort(t)
-	udpConn, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	udpConn, addr := listenLocalUDPOnly(t)
 	h := dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 		resp := new(dns.Msg)
 		resp.SetReply(m)
@@ -1155,11 +1193,7 @@ func TestResolveDirectTruncatedTCPFallbackFailure(t *testing.T) {
 // inbound TCP client gets SERVFAIL instead of an invalid TC reply. The
 // truncated answer must never enter the cache.
 func TestDNSInboundTransportAwareTruncation(t *testing.T) {
-	upstream := reserveFreeTCPPort(t)
-	udpConn, err := net.ListenPacket("udp", upstream)
-	if err != nil {
-		t.Fatal(err)
-	}
+	udpConn, upstream := listenLocalUDPOnly(t)
 	h := dns.HandlerFunc(func(w dns.ResponseWriter, m *dns.Msg) {
 		resp := new(dns.Msg)
 		resp.SetReply(m)
