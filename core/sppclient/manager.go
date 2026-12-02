@@ -33,10 +33,10 @@ type Node struct {
 	Password     string `json:"password,omitempty" yaml:"password,omitempty"`
 	Encrypt      string `json:"encrypt" yaml:"encrypt"`
 	Compress     int    `json:"compress" yaml:"compress"`
-	Priority     int    `json:"priority" yaml:"priority"`         // 优先级: 1 级 > 2 级 (数值越小优先级越高，默认 10)
-	Bandwidth    int    `json:"bandwidth" yaml:"bandwidth"`       // 标称带宽权重 (Mbps)，同优先级下越大越优先，默认 100
-	KcpFecData   int    `json:"kcpfecdata" yaml:"kcpfecdata"`     // KCP FEC 数据分片 (如 10)
-	KcpFecParity int    `json:"kcpfecparity" yaml:"kcpfecparity"` // KCP FEC 校验分片 (如 3)
+	Priority     int    `json:"priority" yaml:"priority"`         // priority: tier 1 > tier 2 (lower number wins, default 10)
+	Bandwidth    int    `json:"bandwidth" yaml:"bandwidth"`       // nominal bandwidth weight (Mbps); higher wins within a tier, default 100
+	KcpFecData   int    `json:"kcpfecdata" yaml:"kcpfecdata"`     // KCP FEC data shards (e.g. 10)
+	KcpFecParity int    `json:"kcpfecparity" yaml:"kcpfecparity"` // KCP FEC parity shards (e.g. 3)
 	RdnsDomain   string `json:"rdnsdomain,omitempty" yaml:"rdnsdomain,omitempty"`
 	RdnsUpstream string `json:"rdnsupstream,omitempty" yaml:"rdnsupstream,omitempty"`
 	RdnsPsk      string `json:"rdnspsk,omitempty" yaml:"rdnspsk,omitempty"`
@@ -294,7 +294,7 @@ type nodeRuntime struct {
 	// realOK/realMs carry the per-node REAL request probe: a full SOCKS5
 	// handshake plus an HTTP GET through the node itself, not a bare TCP
 	// dial. A port can answer while the channel behind it is useless; this
-	// is what the nodes page reports as 可用/延迟.
+	// is what the nodes page reports as availability/latency.
 	realOK           atomic.Bool
 	realMs           atomic.Int64
 	consecutiveOks   atomic.Int32
@@ -358,7 +358,7 @@ func (nr *nodeRuntime) robustnessScore() int {
 }
 
 // isBetterThan compares two nodes in the same priority tier:
-// Rules: "选更稳健其次带宽大的" (Robustness first, then Bandwidth).
+// Rules: robustness first, then bandwidth.
 func (a *nodeRuntime) isBetterThan(b *nodeRuntime) bool {
 	scoreA := a.robustnessScore()
 	scoreB := b.robustnessScore()
@@ -493,8 +493,9 @@ func newManager(nodes []*Node, localSocks5 string, interval time.Duration) (*Man
 const udpFamilyProbeNeedsConfirm = int32(2)
 
 // probeAllNodes probes all nodes in parallel and records results in runtimes.
-// If a node is already alive and has recent bidirectional traffic ("有数据在有来有回"),
-// skip synthetic dial probing to avoid false timeouts when a narrow pipe is saturated.
+// If a node is already alive and has recent bidirectional traffic (data flowing
+// both ways), skip synthetic dial probing to avoid false timeouts when a narrow
+// pipe is saturated.
 func (m *Manager) probeAllNodes() {
 	var wg sync.WaitGroup
 	for i := range m.runtimes {
@@ -977,7 +978,7 @@ type NodeStatus struct {
 	ActiveConns int64  `json:"active_conns"`
 	// RealOK/RealMs are the real-request probe result: a full SOCKS5
 	// handshake plus an HTTP GET through this node. This is what the nodes
-	// page reports as 可用 and 延迟.
+	// page reports as availability and latency.
 	RealOK bool   `json:"real_ok"`
 	RealMs int64  `json:"real_ms"`
 }

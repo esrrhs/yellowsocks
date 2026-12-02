@@ -254,7 +254,7 @@ func (e *Engine) Start() error {
 		_ = dnsSrv.Stop()
 		e.cleanupServices()
 		if strings.Contains(err.Error(), "address already in use") {
-			return fmt.Errorf("DNS 端口已被占用: %w", err)
+			return fmt.Errorf("DNS port already in use: %w", err)
 		}
 		return fmt.Errorf("failed to run DNS server: %w", err)
 	}

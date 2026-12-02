@@ -860,7 +860,7 @@ func (m *tunManager) startWatchdog(params TunParams) {
 		loggo.Info("[TUN] watchdog: pipeline verified, probing every 15s")
 
 		// The international path is monitored separately: a broken upstream
-		// means "外网不通" while the machine is still online, which is the
+		// means "no internet" while the machine is still online, which is the
 		// failure users actually report. It is reported, never rolled back —
 		// tearing the adapter down would not bring the upstream back, and it
 		// would take the working domestic path with it.

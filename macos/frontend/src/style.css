@@ -375,8 +375,9 @@ body {
     color: var(--text-dim);
 }
 
-/* One row per path: the line label carries the 国内/国外 context, so the
-   exit legs on both rows can share the same word (出口) without ambiguity. */
+/* One row per path: the line label carries the domestic/international context,
+   so the exit legs on both rows can share the same word (Exit) without
+   ambiguity. */
 .probe-line {
     display: flex;
     align-items: center;
@@ -941,11 +942,11 @@ body {
 
 /* ---------- stats page: destination breakdown ---------- */
 
-/* Two side groups (国内/国外) of named rows. The row is a full-width button
-   that expands into its top member domains; the catch-all rows (其他, 未
-   识别地址) dim, because they are a summary of what did not match, not a
-   destination of its own. Numbers keep the mono face; no bars anywhere on
-   this page by design. */
+/* Two side groups (domestic/international) of named rows. The row is a
+   full-width button that expands into its top member domains; the catch-all
+   rows (Other, unidentified addresses) dim, because they are a summary of what
+   did not match, not a destination of its own. Numbers keep the mono face; no
+   bars anywhere on this page by design. */
 .dest-side {
     margin-top: 10px;
 }
@@ -1287,8 +1288,8 @@ body {
     text-align: right;
 }
 
-/* The config key next to a translated label: the one string that stays English
-   in both languages, because it is the literal key in config.yaml. */
+/* The config key next to a translated label: it stays as written because it is
+   the literal key in config.yaml. */
 .form-grid label code {
     font-family: var(--mono);
     font-size: 10.5px;
@@ -2050,8 +2051,9 @@ body {
     line-height: 16px;
     background: var(--raise2);
     color: var(--text-dim);
-    /* A two-character label must stay on one line: the fixed table squeezes
-       the decision column, and "代 / 理" stacked reads like a different tag. */
+    /* A short label must stay on one line: the fixed table squeezes the
+       decision column, and a label wrapped onto two lines reads like a
+       different tag. */
     white-space: nowrap;
 }
 
@@ -2153,7 +2155,7 @@ body {
 }
 
 /* Nodes page: live probe verdict on each card, sitting between the type
-   badge and the delete button so a glance answers 可不可用. */
+   badge and the delete button so a glance answers whether the node is usable. */
 .node-status {
     display: inline-flex;
     align-items: center;
@@ -2181,8 +2183,8 @@ body {
     font-size: 10.5px;
 }
 
-/* Stats page: 国内/国外 sub-tabs. The tab carries the side's total so the
-   ranking panel below can drop its own heading; one side at a time keeps
+/* Stats page: domestic/international sub-tabs. The tab carries the side's total
+   so the ranking panel below can drop its own heading; one side at a time keeps
    the card at half the height of the old stacked pairs. */
 .dest-tabs {
     display: flex;
@@ -2357,7 +2359,7 @@ body {
 
 /* The strip title and its timestamp pin to the right end of every line:
    both rows end with the same element, so they align without the title
-   crowding the 国内 label. */
+   crowding the domestic label. */
 .ps-right {
     margin-left: auto;
     display: inline-flex;
@@ -2382,7 +2384,8 @@ body {
 }
 
 /* Stats page: the top-level tabs (totals / destination / application). The
-   accent underline matches the 国内/国外 sub-tabs inside the panels. */
+   accent underline matches the domestic/international sub-tabs inside the
+   panels. */
 .stats-tabs {
     display: flex;
     gap: 2px;

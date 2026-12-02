@@ -10,21 +10,21 @@ import (
 	"github.com/esrrhs/spp/proxy"
 )
 
-// Config SPP 客户端配置
+// Config is an SPP client configuration
 type Config struct {
-	ServerProto   string // 主通道协议: tcp, udp, kcp, quic, rudp, rdns 等
-	Server        string // 远端 SPP 服务器地址: ip:port
-	Key           string // 连接密钥
-	Encrypt       string // 加密密钥
-	Compress      int    // 压缩阈值 (0表示不压缩)
-	LocalSocks5   string // 本地监听的 Socks5 端口，如 127.0.0.1:10808
+	ServerProto   string // main channel protocol: tcp, udp, kcp, quic, rudp, rdns, ...
+	Server        string // remote SPP server address: ip:port
+	Key           string // connection key
+	Encrypt       string // encryption key
+	Compress      int    // compression threshold (0 means no compression)
+	LocalSocks5   string // local SOCKS5 listen address, e.g. 127.0.0.1:10808
 	Name          string
-	KcpFecData    int    // KCP 前向纠错数据分片 (可选)
-	KcpFecParity  int    // KCP 前向纠错校验分片 (可选)
-	RdnsDomain    string // RDNS 隧道基础域名 (例如 tunnel.example.com)
-	RdnsUpstream  string // RDNS 上游 DNS 服务器
-	RdnsPsk       string // RDNS 底层 AES-GCM 载荷加密密钥
-	RdnsQueryType string // RDNS DNS 查询类型 (TXT 或 NULL)
+	KcpFecData    int    // KCP forward-error-correction data shards (optional)
+	KcpFecParity  int    // KCP forward-error-correction parity shards (optional)
+	RdnsDomain    string // RDNS tunnel base domain (e.g. tunnel.example.com)
+	RdnsUpstream  string // RDNS upstream DNS server
+	RdnsPsk       string // RDNS underlying AES-GCM payload encryption key
+	RdnsQueryType string // RDNS DNS query type (TXT or NULL)
 }
 
 // Client wraps the spp proxy.Client.
@@ -34,7 +34,7 @@ type Client struct {
 	closed   bool
 }
 
-// NewClient 启动 SPP socks5_client 模式
+// NewClient starts SPP in socks5_client mode
 func NewClient(cfg *Config) (*Client, error) {
 	if cfg.Server == "" {
 		return nil, fmt.Errorf("spp server address cannot be empty")
@@ -43,7 +43,7 @@ func NewClient(cfg *Config) (*Client, error) {
 		cfg.ServerProto = "tcp"
 	}
 	if cfg.LocalSocks5 == "" {
-		// 动态分配或默认端口
+		// dynamic allocation or the default port
 		cfg.LocalSocks5 = "127.0.0.1:10808"
 	}
 	if cfg.Name == "" {
@@ -53,11 +53,12 @@ func NewClient(cfg *Config) (*Client, error) {
 	proxyCfg := proxy.DefaultConfig()
 	proxyCfg.ConnBuffer = 32
 	proxyCfg.MainBuffer = 128
-	proxyCfg.MainWriteChannelTimeoutMs = 0 // 0: 彻底去掉写入超时，只有真出错才报错断开
-	proxyCfg.ConnTimeout = 0               // 0: 彻底去掉空闲超时，不主动断开连接
+	proxyCfg.MainWriteChannelTimeoutMs = 0 // 0: drop the write timeout entirely; only real errors disconnect
+	proxyCfg.ConnTimeout = 0               // 0: drop the idle timeout entirely; never disconnect on inactivity
 	proxyCfg.Key = cfg.Key
-	// "default" 与空值都表示关闭加密，与 spp -encrypt 留空的行为一致。
-	// spp 会拒绝 default/password 这类弱密钥，不能原样传进去。
+	// Both "default" and an empty value mean encryption off, matching an empty
+	// spp -encrypt. spp rejects weak keys such as default/password, so they
+	// cannot be passed through as-is.
 	enc := strings.TrimSpace(cfg.Encrypt)
 	if strings.EqualFold(enc, "default") {
 		enc = ""
@@ -83,12 +84,12 @@ func NewClient(cfg *Config) (*Client, error) {
 		proxyCfg.RdnsQueryType = cfg.RdnsQueryType
 	}
 
-	// 构造 NewClient 参数
-	// 启动 socks5_client 模式:
+	// Build the NewClient arguments
+	// starting socks5_client mode:
 	// clienttypestr: SOCKS5
 	// proxyproto: []string{"tcp"}
 	// fromaddr: []string{cfg.LocalSocks5}
-	// toaddr: []string{""} (socks5无需固定对端)
+	// toaddr: []string{""} (socks5 needs no fixed peer)
 	fromAddrs := []string{cfg.LocalSocks5}
 	proxyProtos := []string{"tcp"}
 	toAddrs := []string{""}
@@ -128,7 +129,7 @@ func (c *Client) HasRecentTraffic(window time.Duration) bool {
 	return p.HasRecentTraffic(window)
 }
 
-// Close 关闭客户端
+// Close shuts the client down
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

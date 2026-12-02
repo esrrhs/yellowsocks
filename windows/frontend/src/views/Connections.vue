@@ -4,7 +4,7 @@ import { GetOverview, GetProcesses, GetSessions } from "../../wailsjs/go/guiapp/
 import { stats } from "../../wailsjs/go/models";
 import { fmtBps, fmtBytes, fmtAge } from "../format";
 import { buildLiveDestGroup } from "../dest-group";
-import { locale, t } from "../i18n";
+import { t } from "../i18n";
 
 type Tab = "conns" | "apps" | "dest";
 
@@ -201,7 +201,7 @@ function brk(s?: string): string {
   return (s ?? "").replace(/[.:-]/g, (m) => m + "\u200b");
 }
 
-// Destination tab: the same classification as the Stats page's 按目标 view
+// Destination tab: the same classification as the Stats page's by-target view
 // (shared dest-group.ts), fed by the active session list rather than the
 // lifetime domain table. Every row is a destination that is connected right
 // now, so the panel shows its live rates and the bytes those connections have
@@ -210,13 +210,11 @@ const destSide = ref<"direct" | "proxy">("direct");
 const destDirect = computed(() =>
   buildLiveDestGroup(sessions.value, "direct", {
     unnamed: t("stats.unnamed"),
-    lang: locale.value,
   }),
 );
 const destProxy = computed(() =>
   buildLiveDestGroup(sessions.value, "proxy", {
     unnamed: t("stats.unnamed"),
-    lang: locale.value,
   }),
 );
 const destGroupOf = (side: "direct" | "proxy") =>

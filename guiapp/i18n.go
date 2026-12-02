@@ -6,20 +6,18 @@ import (
 	"strings"
 )
 
-// The translation catalogue is shared with the frontend: the same files are
+// The translation catalogue is shared with the frontend: the same file is
 // imported by windows/frontend/src/i18n.ts at build time, so a string can only
-// exist in one place and the window and the tray cannot drift apart. Adding a
-// key means adding it to both files -- the frontend build fails when the two
-// catalogues disagree on the key set.
+// exist in one place and the window and the tray cannot drift apart.
 //
 //go:embed locales/*.json
 var localeFS embed.FS
 
-// Languages the catalogue ships with. Order matters only for documentation;
-// the first entry is the fallback when a key is missing from another language.
-var supportedLanguages = []string{"zh", "en"}
+// The UI ships in English only; the catalogue mechanism stays so strings live
+// in one place and the tray and window read the same table.
+var supportedLanguages = []string{"en"}
 
-const fallbackLanguage = "zh"
+const fallbackLanguage = "en"
 
 var localeTables = mustLoadLocales()
 
@@ -40,7 +38,7 @@ func mustLoadLocales() map[string]map[string]string {
 }
 
 // normalizeLang maps anything the frontend or the settings file may contain
-// onto a language the catalogue knows. An unknown value falls back to Chinese,
+// onto a language the catalogue knows. An unknown value falls back to English,
 // which is also what a settings file written before language support existed
 // means.
 func normalizeLang(lang string) string {
@@ -57,8 +55,8 @@ func normalizeLang(lang string) string {
 }
 
 // tr renders one catalogue entry. Vars are substituted as {name}; a missing
-// key or language degrades to Chinese, then to the key itself, so a partial
-// translation is never a blank menu item.
+// key or language degrades to the fallback language, then to the key itself,
+// so a partial catalogue is never a blank menu item.
 func tr(lang, key string, vars map[string]string) string {
 	s, ok := localeTables[lang][key]
 	if !ok || s == "" {
@@ -75,11 +73,10 @@ func tr(lang, key string, vars map[string]string) string {
 
 // uiErrorPrefix marks an error whose message is machine readable rather than
 // display text: "i18n:" followed by {"key": ..., "vars": {...}}. The window
-// detects the prefix and renders the message in the user's language.
+// detects the prefix and renders the message from the catalogue.
 //
-// Returning Chinese text from Go would mean the error banner stays Chinese in
-// an English window, which is exactly the inconsistency the shared catalogue
-// exists to prevent. Go only knows which message, never how to phrase it.
+// Returning prose from Go would put the same sentence in two places and let
+// it drift; Go only knows which message, never how to phrase it.
 const uiErrorPrefix = "i18n:"
 
 type uiError struct {

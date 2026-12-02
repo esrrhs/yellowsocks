@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onMounted, onUnmounted, ref, watch, type Component } from "vue";
+import { computed, onMounted, onUnmounted, ref, type Component } from "vue";
 import Home from "./views/Home.vue";
 import Connections from "./views/Connections.vue";
 import Nodes from "./views/Nodes.vue";
@@ -7,9 +7,9 @@ import Logs from "./views/Logs.vue";
 import Stats from "./views/Stats.vue";
 import Settings from "./views/Settings.vue";
 import About from "./views/About.vue";
-import { GetLanguage, Ping, SetLanguage, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
+import { Ping, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
-import { locale, setLocale, t, type Locale, type MsgKey } from "./i18n";
+import { t, type MsgKey } from "./i18n";
 
 // Drawn, not typed. The previous icons were the Unicode glyphs ⌂ ⇄ ☰ ⚙ ⓘ,
 // which come from whatever font the system falls back to: different weights,
@@ -123,27 +123,13 @@ function setTheme(m: ThemeMode) {
   applyTheme();
 }
 
-const langs: { id: Locale; label: string }[] = [
-  { id: "zh", label: "中" },
-  { id: "en", label: "EN" },
-];
-
-// The persisted choice lives in settings.json (readable by the tray before the
-// WebView even loads); localStorage is only the cache that gets the first paint
-// right. Reading it back here is what keeps the two stores from drifting: if
-// they disagree, settings.json wins, and an empty answer ("never chosen") is
-// answered with the language the window is already showing.
-watch(locale, (l) => {
-  void SetLanguage(l).catch(() => {});
-});
-
 // Applied during setup, not onMounted: the first paint must already have the
 // right theme or a light-theme user sees a dark flash on every launch.
 applyTheme();
 
 let heartbeat: number | undefined;
 
-onMounted(async () => {
+onMounted(() => {
   mq.addEventListener("change", applyTheme);
   // Heartbeat for the app's health self-check: a visible window that stops
   // beating is a wedged WebView, and the Go side restarts the app instead of
@@ -157,12 +143,6 @@ onMounted(async () => {
     engRunning.value = !!st.running;
     engBusy.value = false;
   });
-  const saved = await GetLanguage().catch(() => "");
-  if ((saved === "zh" || saved === "en") && saved !== locale.value) {
-    setLocale(saved);
-  } else if (saved !== "zh" && saved !== "en") {
-    void SetLanguage(locale.value).catch(() => {});
-  }
 });
 
 onUnmounted(() => {
@@ -210,16 +190,6 @@ onUnmounted(() => {
             @click="setTheme(th.id)"
           >
             {{ t(th.key) }}
-          </button>
-        </div>
-        <div class="mini-switch">
-          <button
-            v-for="l in langs"
-            :key="l.id"
-            :class="{ active: locale === l.id }"
-            @click="setLocale(l.id)"
-          >
-            {{ l.label }}
           </button>
         </div>
       </div>

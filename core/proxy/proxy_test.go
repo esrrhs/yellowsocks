@@ -1876,8 +1876,9 @@ func makeStreamHeader(mode byte, total int64) [9]byte {
 	return hdr
 }
 
-// TestRelayNarrowPipeSlowUploadAndDownload verifies that under "大流量 + 小水管"
-// (large burst + narrow pipe), both SOCKS5 and HTTP CONNECT relays:
+// TestRelayNarrowPipeSlowUploadAndDownload verifies that under "large flow +
+// narrow pipe" (a big transfer through a thin link), both SOCKS5 and HTTP
+// CONNECT relays:
 //  1. Do not prematurely send FIN to SPP when the client half-closes (CloseWrite)
 //     after finishing a large upload while the server is still slowly digesting it.
 //  2. Refresh SetReadDeadline on every active Read so transfers taking longer than

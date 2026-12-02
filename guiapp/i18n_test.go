@@ -6,23 +6,17 @@ import (
 	"testing"
 )
 
-// The frontend build already fails when the two catalogues disagree, but the
-// Go side renders from the same files (the tray), so it needs its own guard:
-// a key present in one language only would silently fall back to Chinese in
-// an English menu.
-func TestLocaleCataloguesMatch(t *testing.T) {
-	zh, en := localeTables["zh"], localeTables["en"]
-	if len(zh) == 0 || len(en) == 0 {
-		t.Fatal("locale tables are empty")
+// The frontend build already fails when a catalogue is malformed, but the Go
+// side renders from the same file (the tray), so it needs its own guard: an
+// empty table or a blank value would render as a blank menu item.
+func TestLocaleCatalogueLoaded(t *testing.T) {
+	en := localeTables["en"]
+	if len(en) == 0 {
+		t.Fatal("locale table is empty")
 	}
-	for key := range zh {
-		if _, ok := en[key]; !ok {
-			t.Errorf("key %q is missing from en.json", key)
-		}
-	}
-	for key := range en {
-		if _, ok := zh[key]; !ok {
-			t.Errorf("key %q is missing from zh.json", key)
+	for key, value := range en {
+		if value == "" {
+			t.Errorf("key %q has an empty value", key)
 		}
 	}
 }
@@ -31,11 +25,11 @@ func TestTRFallsBack(t *testing.T) {
 	if got := tr("en", "tray.show", nil); got != "Show window" {
 		t.Errorf("en tray.show = %q", got)
 	}
-	if got := tr("zh", "tray.conns", map[string]string{"n": "3"}); got != "连接: 3" {
-		t.Errorf("zh tray.conns = %q", got)
+	if got := tr("en", "tray.conns", map[string]string{"n": "3"}); got != "Connections: 3" {
+		t.Errorf("en tray.conns = %q", got)
 	}
-	// Unknown language: Chinese, not an empty menu item.
-	if got := tr("de", "tray.show", nil); got != "显示主界面" {
+	// Unknown language: English, not an empty menu item.
+	if got := tr("de", "tray.show", nil); got != "Show window" {
 		t.Errorf("fallback tray.show = %q", got)
 	}
 	// Unknown key: the key itself, which is greppable in a bug report.
@@ -49,10 +43,10 @@ func TestNormalizeLang(t *testing.T) {
 		"en":      "en",
 		"EN":      "en",
 		"en-US":   "en",
-		"zh-CN":   "zh",
-		"zh_Hans": "zh",
-		"":        "zh",
-		"fr":      "zh",
+		"zh-CN":   "en",
+		"zh_Hans": "en",
+		"":        "en",
+		"fr":      "en",
 	}
 	for in, want := range cases {
 		if got := normalizeLang(in); got != want {
@@ -62,8 +56,8 @@ func TestNormalizeLang(t *testing.T) {
 }
 
 // A Go-side failure that the app words itself must cross the binding as a
-// catalogue key, never as prose: prose is what left the error banner Chinese
-// in an English window.
+// catalogue key, never as prose: prose is what left the error banner in one
+// language while the window showed another.
 func TestUIErrorIsMachineReadable(t *testing.T) {
 	err := uiErr("err.tunPortChanged", map[string]string{"from": "a:1", "to": "b:2"})
 	msg := err.Error()
@@ -77,7 +71,7 @@ func TestUIErrorIsMachineReadable(t *testing.T) {
 	if payload.Key != "err.tunPortChanged" || payload.Vars["from"] != "a:1" {
 		t.Fatalf("unexpected payload: %+v", payload)
 	}
-	if _, ok := localeTables["zh"][payload.Key]; !ok {
+	if _, ok := localeTables["en"][payload.Key]; !ok {
 		t.Fatalf("key %q is not in the catalogue", payload.Key)
 	}
 }

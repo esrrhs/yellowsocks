@@ -67,8 +67,8 @@ async function refresh() {
 }
 
 // One round trip per fact, all in flight at once. Serially awaited this was a
-// visible cascade: the status dot, then the proxy chip, then 开机启动 (which
-// shells out to PowerShell and took ~1s on its own), then the traffic.
+// visible cascade: the status dot, then the proxy chip, then launch-at-login
+// (which shells out to PowerShell and took ~1s on its own), then the traffic.
 async function bootstrap() {
   const [st, sysProxy, auto, login, tun, mode, guard] = await Promise.all([
     EngineStatus().catch(() => null),
@@ -202,9 +202,9 @@ const tunTitle = computed(() => {
   return t("chip.tunIdle");
 });
 
-// "United States · Los Angeles" / "美国 · 洛杉矶". The country is localised
-// from the code the probe returned; the city is the provider's own spelling
-// and stays untranslated, like the address next to it.
+// "United States · Los Angeles". The country is localised from the code the
+// probe returned; the city is the provider's own spelling and stays
+// untranslated, like the address next to it.
 const exitPlace = computed(() => {
   const p = probe.value;
   if (!p) return "";
@@ -223,7 +223,7 @@ const exitShown = computed(
 const exitText = computed(() => {
   const leg = exitLeg.value!;
   const place = exitPlace.value;
-  return `出口 ${leg.ms}ms · ${probe.value!.exit_ip}${place ? " · " + place : ""}`;
+  return `Exit ${leg.ms}ms · ${probe.value!.exit_ip}${place ? " · " + place : ""}`;
 });
 
 function probeName(it: guiapp.ProbeItem): string {

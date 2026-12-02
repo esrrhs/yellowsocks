@@ -20,7 +20,7 @@ import (
 // exercises rule matching, the upstream SOCKS5 hop and TLS in one request).
 //
 // Everything runs in parallel with its own short timeout: a user clicking
-// "测速" should get an answer in seconds, including when one leg is dead.
+// "speed test" should get an answer in seconds, including when one leg is dead.
 
 const (
 	probeTimeout = 8 * time.Second
@@ -407,12 +407,12 @@ func parseCloudflareTrace(body string) exitGeo {
 }
 
 // ipipRe pulls the address out of ipip.net's fixed line:
-// "当前 IP:1.2.3.4  来自于:中国 广东 深圳  移动".
+// "current IP:1.2.3.4  from:China Guangdong Shenzhen China Mobile".
 var ipipRe = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
 
 // parseIPIPText reads ipip.net's echo. The location text is Chinese-only,
 // which is fine: this leg exists for the domestic exit, and "CN" is what
-// the country can honestly be when the line says 中国.
+// the country can honestly be when the line reports China.
 func parseIPIPText(body string) exitGeo {
 	ip := ipipRe.FindString(body)
 	if ip == "" {

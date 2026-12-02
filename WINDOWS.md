@@ -51,20 +51,21 @@ instead, and a fresh portable directory adopts the data files from there once.
 
 ## The window
 
-The sidebar lists **主页, 连接, 节点, 日志, 设置, 统计, 关于** in that order.
+The sidebar lists **Home, Connections, Nodes, Logs, Settings, Statistics,
+About** in that order.
 Pages stay alive in the background: each one pauses its polling while hidden
 and takes a fresh sample the moment it is shown, so switching tabs is instant
 and the first paint is never stale.
 
-The footer holds two persistent choices that apply to the whole app (tray
+The footer holds two persistent settings that apply to the whole app (tray
 included):
 
-- **Theme** — 跟随 (follow the OS), 深色 (dark), 浅色 (light).
-- **Language** — 中 / EN. The choice is stored in `settings.json` and drives
-  both the window and the tray menu, which re-render within a second.
+- **Theme** — Follow (follow the OS), Dark, Light.
+- **Language** — English only. The UI ships in English with no language
+  switch.
 
-The top-right button starts or stops the proxy engine (启动代理 / 停止代理,
-with `处理中…` while a start or stop is in flight). It turns red while the
+The top-right button starts or stops the proxy engine (Start / Stop proxy,
+with `Working…` while a start or stop is in flight). It turns red while the
 engine is running. Engine failures are reported on the Home page, not here.
 
 ## Home
@@ -73,12 +74,12 @@ engine is running. Engine failures are reported on the Home page, not here.
 
 | Mode | Behavior |
 | --- | --- |
-| 规则 | 国内直连、国外走代理: rules, GeoIP and domain lists decide per destination (the default). |
-| 全局 | 除局域网/本机外全部走代理: everything except LAN and loopback goes through the upstream. |
-| 直连 | 全部直连,不经过代理: everything goes out directly; useful to compare or to keep the port layout while bypassing. |
+| Rules | Domestic direct, international proxied: rules, GeoIP and domain lists decide per destination (the default). |
+| Global | Everything except LAN and loopback goes through the upstream. |
+| Direct | Everything goes out directly, no proxy; useful to compare or to keep the port layout while bypassing. |
 
 When the self-check has seen a working exit, a chip next to the mode shows
-`出口 {latency} · {IP} · {country} · {city}` — the address your proxied traffic
+`Exit {latency} · {IP} · {country} · {city}` — the address your proxied traffic
 actually leaves from, measured through the real path.
 
 **Switches** — each is a read-back toggle (the app shows what the backend
@@ -86,40 +87,41 @@ confirms, not what was clicked):
 
 | Switch | What it does |
 | --- | --- |
-| 系统透明代理 | Registers the local HTTP/SOCKS endpoints in the Windows per-user proxy settings and refreshes WinINET, so browsers and WinINET apps use the proxy immediately. Registers nothing while TUN captures everything (see below). |
-| 自动连接 | Start the engine with the app (including a launch-at-login start). |
-| 开机启动 | Registers/unregisters the elevated logon task. The OS registry is the source of truth; the switch reflects it. |
-| TUN 模式 | Brings the capture adapter up (next to the switch: 建立中… while starting, 自动重试中… while the retry ladder runs, 失败,点重试 after it gives up; the switch turns red on failure). |
-| 系统代理守卫 | Keeps the system proxy registration pointed at this app. While on, another program overwriting the registry is repaired within 30 seconds — which also means you cannot switch the system proxy off from the Windows settings page while it is enabled. Opt-in, off by default. |
+| System transparent proxy | Registers the local HTTP/SOCKS endpoints in the Windows per-user proxy settings and refreshes WinINET, so browsers and WinINET apps use the proxy immediately. Registers nothing while TUN captures everything (see below). |
+| Auto-connect | Start the engine with the app (including a launch-at-login start). |
+| Launch at login | Registers/unregisters the elevated logon task. The OS registry is the source of truth; the switch reflects it. |
+| TUN mode | Brings the capture adapter up (next to the switch: Bringing up… while starting, Auto-retrying… while the retry ladder runs, Failed, click retry after it gives up; the switch turns red on failure). |
+| System proxy guard | Keeps the system proxy registration pointed at this app. While on, another program overwriting the registry is repaired within 30 seconds — which also means you cannot switch the system proxy off from the Windows settings page while it is enabled. Opt-in, off by default. |
 
 Failed toggles raise a banner with the backend's error text instead of failing
 silently.
 
-**Metric cards** — 活动连接 (with the lifetime maximum as the gauge ceiling,
-split into 国内 / 国外), 上传速率 and 下载速率 (same split, ceiling = lifetime
-peak), 本次上传, 本次下载, 运行时长.
+**Metric cards** — Active connections (with the lifetime maximum as the gauge
+ceiling, split into domestic / international), Upload rate and Download rate
+(same split, ceiling = lifetime peak), Session upload, Session download,
+Uptime.
 
-**近 30 分钟流量** — four curves: 上传·国内, 上传·国外 (dashed), 下载·国内,
-下载·国外 (dashed), one-second resolution, kept across engine restarts for the
-window's lifetime.
+**Traffic, last 30 minutes** — four curves: upload·domestic, upload·international
+(dashed), download·domestic, download·international (dashed), one-second
+resolution, kept across engine restarts for the window's lifetime.
 
 ## Connections
 
 Three tabs, all polling once a second:
 
-**连接 — live sessions.** Each row is one active proxied connection:
+**Connections — live sessions.** Each row is one active proxied connection:
 
 | Column | Content |
 | --- | --- |
-| 域名 | The domain (recovered from the DNS hijack or sniffed from TLS SNI) with the port, and the connected address underneath. A bare address has no line underneath. |
-| 客户端 | The owning application (icon + exe name) when attribution succeeded, the client address otherwise. |
-| 决策 | 直连 / 代理, matching the routing decision for that connection. |
-| 节点 | The upstream node that carried it (empty for direct connections). |
-| 上传 / 下载 | Live rate (primary) and the bytes this connection has carried so far. |
-| 时长 | Time since the connection was accepted. |
+| Domain | The domain (recovered from the DNS hijack or sniffed from TLS SNI) with the port, and the connected address underneath. A bare address has no line underneath. |
+| Client | The owning application (icon + exe name) when attribution succeeded, the client address otherwise. |
+| Decision | direct / proxy, matching the routing decision for that connection. |
+| Node | The upstream node that carried it (empty for direct connections). |
+| Upload / Download | Live rate (primary) and the bytes this connection has carried so far. |
+| Age | Time since the connection was accepted. |
 
-Above the table: a search box (domain, client, process, node), 全部 / 代理 /
-直连 chips with per-filter counts, and `{n} / {m} 条` where `m` is the
+Above the table: a search box (domain, client, process, node), All / Proxy /
+Direct chips with per-filter counts, and `{n} / {m} rows` where `m` is the
 engine's own active count — the returned list is capped, and the counter says
 so instead of pretending the table holds everything.
 
@@ -128,17 +130,19 @@ columns largest-first, clicking the same header flips the direction, and the
 active header shows ▴/▾. Rows with equal values keep a stable order, so the
 one-second refresh never reshuffles the table under the cursor.
 
-**应用 — per process.** One row per application with traffic: 7 sortable
-columns (应用, 上传, 下载, 总流量, 国内, 国外, 连接数). 国内/国外 show that
-side's live rates plus its cumulative bytes.
+**Applications — per process.** One row per application with traffic: 7
+sortable columns (Application, Upload, Download, Total, Domestic,
+International, Connections). Domestic/International show that side's live
+rates plus its cumulative bytes.
 
-**目标 — per destination.** Active connections grouped the same way the
+**Destinations — per destination.** Active connections grouped the same way the
 Statistics page groups them (vendor table, then registrable domain, with a
-pinned 未识别地址 bucket for bare addresses), showing each destination's live
-rates and carried bytes. Click a row to expand the member hostnames (largest
-first, top 8 shown with a count of the rest). Sort chips above the list order
-the rows by 名称, 速率 (the default, busiest first), ↑上传, ↓下载 or 累计; the
-未识别地址 bucket stays pinned last whatever the order.
+pinned Unidentified addresses bucket for bare addresses), showing each
+destination's live rates and carried bytes. Click a row to expand the member
+hostnames (largest first, top 8 shown with a count of the rest). Sort chips
+above the list order the rows by Name, Rate (the default, busiest first),
+↑Upload, ↓Download or Total; the Unidentified addresses bucket stays pinned
+last whatever the order.
 
 ## Nodes
 
@@ -147,25 +151,26 @@ the engine preempts back to a better tier when a node recovers, and within one
 tier higher bandwidth is preferred. SOCKS5 nodes dial directly with their own
 credentials; SPP nodes speak the tunnel protocols of the CLI.
 
-- **添加节点 / 保存.** 保存 validates and writes the `nodes:` list into
+- **Add node / Save.** Save validates and writes the `nodes:` list into
   `config.yaml` (legacy flat `spp_*` keys are stripped); changes take effect
-  on the next engine start. 保存 stays disabled until something changed.
-- **Row contents.** Name (未命名节点 when blank), type chip (SOCKS5 服务器 /
-  SPP 信道), address, a status: green dot with `{ms}` after a real SOCKS5
-  handshake + HTTP GET probe (every 3 s), 不可用 when the probe fails,
-  待探测 before the first round.
-- **Editing.** Click a row to expand the form: 名称, 地址; SOCKS5 adds 端口,
-  用户名, 密码 (leave empty for no auth); SPP adds 协议 (tcp, udp, rudp,
-  ricmp, kcp, quic, rhttp, rdns, pingtunnel) and 密钥; both share 优先级 and
-  带宽 (Mbps). Validation errors name the offending node (第 {n} 个节点…).
-- **节点流量.** A table of per-node traffic: 节点, 连接数, 上传, 下载,
-  最后活动, with a 合计 footer row.
+  on the next engine start. Save stays disabled until something changed.
+- **Row contents.** Name (Unnamed node when blank), type chip (SOCKS5 server /
+  SPP channel), address, a status: green dot with `{ms}` after a real SOCKS5
+  handshake + HTTP GET probe (every 3 s), Unavailable when the probe fails,
+  Pending probe before the first round.
+- **Editing.** Click a row to expand the form: Name, Address; SOCKS5 adds Port,
+  Username, Password (leave empty for no auth); SPP adds Protocol (tcp, udp,
+  rudp, ricmp, kcp, quic, rhttp, rdns, pingtunnel) and Key; both share Priority
+  and Bandwidth (Mbps). Validation errors name the offending node (node
+  #{n}…).
+- **Node traffic.** A table of per-node traffic: Node, Connections, Upload,
+  Download, Last activity, with a Total footer row.
 
 ## Logs
 
 The engine's log files, tailed live:
 
-- Level filter 全部 / INFO / WARN / ERROR / DEBUG, and a search box matching
+- Level filter All / INFO / WARN / ERROR / DEBUG, and a search box matching
   message, level and file name (case-insensitive).
 - Up to 500 newest lines, re-read every second while the page is visible.
 - Follow mode is implicit: the view sticks to the bottom while you are near
@@ -175,39 +180,40 @@ The engine's log files, tailed live:
 
 ## Settings
 
-The whole `config.yaml`, editable two ways: a **表单** view with per-section
-tabs, and a **YAML 源码** editor (comments preserved). Both save to the same
+The whole `config.yaml`, editable two ways: a **Form** view with per-section
+tabs, and a **YAML source** editor (comments preserved). Both save to the same
 file; the engine reads it on start or restart, and the page says so after
 every save.
 
 | Tab | Fields |
 | --- | --- |
-| 本地监听 | 允许局域网访问 (single checkbox flipping the listen hosts between loopback and `0.0.0.0`), SOCKS5 / HTTP / DNS / DoH / DoT listen addresses, IPv6 出站. |
-| DNS 上游 | 直连 DNS, 远程 DoH URL. |
-| 路由分流 | 直连域名, 直连网段, 跳过国家, GeoIP 数据库, 国内域名表, GFW 域名表. |
-| 认证与 TLS | Proxy username/password, DoT certificate and key. |
-| API 与统计 | API listen address, API token, read-only token, pprof switch, embedded dashboard switch, statistics file, history hours, log level. |
+| Local listeners | Allow LAN access (single checkbox flipping the listen hosts between loopback and `0.0.0.0`), SOCKS5 / HTTP / DNS / DoH / DoT listen addresses, IPv6 egress. |
+| DNS upstream | Direct DNS, remote DoH URL. |
+| Routing | Direct domains, direct CIDRs, skip countries, GeoIP database, domestic domain list, GFW domain list. |
+| Auth and TLS | Proxy username/password, DoT certificate and key. |
+| API and statistics | API listen address, API token, read-only token, pprof switch, embedded dashboard switch, statistics file, history hours, log level. |
 
 Form saves merge the active tab onto a freshly parsed YAML: keys you did not
 touch — including ones this version does not know — survive, empty fields
 delete their key, and each tab remembers whether it has unsaved edits (red
-dot). 重新加载 discards unsaved edits. YAML mode saves the editor text
+dot). Reload discards unsaved edits. YAML mode saves the editor text
 verbatim, and parse errors are shown instead of written.
 
-The upstream server list is not part of this page; it lives on **节点**.
+The upstream server list is not part of this page; it lives on **Nodes**.
 
 ## Statistics
 
 Three tabs over the engine's lifetime record (`stats.json`, surviving reboots
 and engine restarts):
 
-- **历史监控** — 累计流量 for 国内 / 国外 / 合计, 峰值速度, 平均速度 (over
-  accumulated on-time) and 最大并发连接, plus 清零 to reset the permanent
-  record.
-- **按目标归类** — traffic grouped by destination, split 国内/国外: each row
-  shows share %, bytes and ↑/↓, expanding into the largest member domains.
-- **按应用程序** — traffic per application (TCP only: UDP carries no process
-  information), with icons, share and ↑/↓.
+- **History** — total traffic for domestic / international / combined, peak
+  rate, average rate (over accumulated on-time) and peak concurrent
+  connections, plus Reset to clear the permanent record.
+- **By destination** — traffic grouped by destination, split domestic /
+  international: each row shows share %, bytes and ↑/↓, expanding into the
+  largest member domains.
+- **By application** — traffic per application (TCP only: UDP carries no
+  process information), with icons, share and ↑/↓.
 
 ## About
 
@@ -221,15 +227,15 @@ the window reads — it cannot disagree with the window:
 
 - Two disabled status lines: the current `↓ rate  ↑ rate` and the active
   connection count.
-- 显示主界面 (a left click on the icon does the same), 启动/停止代理,
-  系统透明代理, TUN 模式 toggles, the routing mode as a checked submenu
-  (规则/全局/直连), and 退出.
+- Show main window (a left click on the icon does the same), Start/Stop proxy,
+  System transparent proxy, TUN mode toggles, the routing mode as a checked
+  submenu (Rules/Global/Direct), and Quit.
 - The tooltip carries the live rates, and the exit address once the self-check
   has seen one — "is my traffic leaving from where the rules promise" is
   answerable without opening the window.
-- The menu language follows the window: switching to EN in the window renames
-  the menu within a second.
-- 退出 takes the watchdog down with it (`watchdog.stop`) so the mutual-restart
+- The menu is English, like the window: the UI ships in English only, so no
+  language switch is involved.
+- Quit takes the watchdog down with it (`watchdog.stop`) so the mutual-restart
   pair exits together instead of the guard resurrecting the app.
 - The icon is removed on exit; if Windows leaves a ghost behind (it disappears
   when the pointer crosses it), that is Explorer's icon cache, not a running
@@ -242,7 +248,7 @@ the window reads — it cannot disagree with the window:
 
 ## System proxy
 
-The 系统透明代理 switch writes the Windows per-user WinINET registration:
+The System transparent proxy switch writes the Windows per-user WinINET registration:
 `ProxyServer` with the local HTTP endpoint (as `http=` and `https=`) and the
 SOCKS endpoint, a bypass list covering loopback, RFC1918 ranges and Windows'
 `<local>` marker, `ProxyEnable=1`, followed by an `InternetSetOption` refresh
@@ -252,7 +258,7 @@ so running applications pick it up without a re-login.
   (the capture already covers every application; keeping both would only
   double-apply). The **intent** is remembered, so leaving TUN restores the
   registration.
-- While 系统代理守卫 is on, the app re-checks the registration every 30 s and
+- While the System proxy guard is on, the app re-checks the registration every 30 s and
   puts it back if another program changed it. Off by default: while it is on,
   Windows' own proxy switch looks broken because it gets repaired.
 - Stale registrations are recognized by content (`ProxyServer` pointing at our
@@ -295,9 +301,9 @@ can be requested at once, and the app resolves it in TUN's favour.
 
 ## Process attribution
 
-The 客户端 column and the 应用 tab resolve connections to the Windows process
-that opened them (executable name and icon, read locally — nothing leaves the
-machine):
+The Client column and the Applications tab resolve connections to the Windows
+process that opened them (executable name and icon, read locally — nothing
+leaves the machine):
 
 - **System proxy path:** the owner of the loopback client socket is the
   application, directly.
@@ -309,8 +315,8 @@ machine):
 - Young sessions are re-attributed every 2 s (up to 30 s) when the first
   attempt missed — a throttled downloader's short-lived connections usually
   resolve on the first retry.
-- UDP associations carry no per-flow session and are not attributed; the 应用
-  tab is therefore TCP-only. Attribution is Windows-only.
+- UDP associations carry no per-flow session and are not attributed; the
+  Applications tab is therefore TCP-only. Attribution is Windows-only.
 
 ## The watchdog pair and updates
 
@@ -363,7 +369,7 @@ Everything lives in the data directory (next to the exe, or
 | File | Purpose |
 | --- | --- |
 | `config.yaml` | The engine configuration, identical in format to the CLI's. |
-| `settings.json` | UI/launcher state: system proxy and guard intent, TUN intent, auto-start, launch-at-login, routing mode, language. |
+| `settings.json` | UI/launcher state: system proxy and guard intent, TUN intent, auto-start, launch-at-login, routing mode, persisted language (English only). |
 | `stats.json` | The permanent traffic record behind the Statistics page. |
 | `yellowsocks-gui_{LEVEL}_{date}.log` | Application log (INFO/WARN/ERROR files, one set per day). |
 | `yellowsocks-gui.stderr` | Raw tun2socks output (flow-level debug lines). |

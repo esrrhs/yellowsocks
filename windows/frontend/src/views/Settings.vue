@@ -10,10 +10,9 @@ import type { MsgKey } from "../i18n";
 // through the YAML source mode, and unknown keys survive form saves because
 // saving merges onto the freshly parsed document.
 //
-// Labels are translated; the config key is shown next to them as code. That is
-// the one piece of English that belongs in both languages: it is the literal
-// key in config.yaml, not a gloss, so translating it would only hide which
-// line of the file the field writes.
+// Labels are translated; the config key is shown next to them as code. The
+// key is the literal name in config.yaml, not a gloss, so translating it would
+// only hide which line of the file the field writes.
 //
 // The fields are split into tabs, and a save writes only the active tab's
 // keys. That is deliberate: someone changing the upstream server should not

@@ -1,6 +1,5 @@
 import type { stats } from "../wailsjs/go/models";
 import { baseDomain, isAddrLiteral, matchVendor } from "./vendor-map";
-import type { Locale } from "./i18n";
 
 export interface DestRow {
   id: string;
@@ -19,7 +18,6 @@ export interface DestGroup {
 
 export interface DestLabels {
   unnamed: string;
-  lang: Locale;
 }
 
 // Destination grouping for the lifetime domain table: one row per vendor
@@ -53,9 +51,7 @@ export function buildDestGroup(
     const label = addr
       ? labels.unnamed
       : vendor
-        ? labels.lang === "zh"
-          ? vendor.zh
-          : vendor.en
+        ? vendor.en
         : base;
 
     // Per-direction numbers are stored per entry, not per decision; when an
@@ -148,9 +144,7 @@ export function buildLiveDestGroup(
     const label = addr
       ? labels.unnamed
       : vendor
-        ? labels.lang === "zh"
-          ? vendor.zh
-          : vendor.en
+        ? vendor.en
         : base;
 
     const ru = s.upload_bps ?? 0;

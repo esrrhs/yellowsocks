@@ -1,112 +1,120 @@
-# YellowSocks Linux 配置示例
-# 本地提供 DNS、DoT、DoH、SOCKS5、HTTP 代理，需要代理的流量经 SPP 转发。
+# YellowSocks Linux configuration example
+# Local DNS, DoT, DoH, SOCKS5 and HTTP proxies; proxied traffic goes through SPP.
 
-# 远端 SPP 服务器
+# Remote SPP server
 spp_server: "1.2.3.4:8888"
 spp_proto: "tcp"          # tcp, udp, rudp, ricmp, kcp, quic, rhttp, rdns, pingtunnel
 spp_key: "123456"
 # spp_encrypt: ""
 # spp_compress: 128
-# spp_rdnsdomain: "tunnel.example.com"  # 当使用 rdns 协议时必须配置隧道基础域名
-# spp_rdnsupstream: "1.1.1.1:53"        # rdns 非隧道查询的上游 DNS 服务器
-# spp_rdnspsk: "your-psk"               # rdns 底层 AES-GCM 载荷加密密钥
-# spp_rdnsquerytype: "TXT"              # rdns DNS 查询类型: TXT (默认) 或 NULL
+# spp_rdnsdomain: "tunnel.example.com"  # required when using the rdns protocol: the tunnel's base domain
+# spp_rdnsupstream: "1.1.1.1:53"        # upstream DNS server for non-tunnel rdns queries
+# spp_rdnspsk: "your-psk"               # rdns AES-GCM payload encryption key
+# spp_rdnsquerytype: "TXT"              # rdns DNS query type: TXT (default) or NULL
 
-# 多信道优先级与故障转移。配置后覆盖上面的单节点。
-# 调度规则：按照 priority 优先级使用（数值越小优先级越高，1 > 2）。
-# 同一优先级内，自动选择更稳健（协议抗丢包能力与连通率）其次带宽大的信道。
-# 当第一优先级节点可用时优先使用；不可用时自动降级到第二级；第一级恢复后自动抢占切回。
+# Multi-channel priority and failover. Overrides the single node above when set.
+# Scheduling: lower priority numbers win (1 > 2); within one priority the more
+# robust channel (packet-loss resilience, connectivity) is preferred, then the
+# one with more bandwidth; the first tier is used while it is up, the next tier
+# takes over when it fails, and the first tier preempts back once it recovers.
 # nodes:
 #   - name: "bwh-rudp"
 #     server: "bwh.esrrhs.xyz:60000"
 #     server_proto: "rudp"
 #     key: "your-auth-key"
-#     priority: 1             # 第一优先级
-#     bandwidth: 300          # 标称带宽 (Mbps)
+#     priority: 1             # first priority
+#     bandwidth: 300          # nominal bandwidth (Mbps)
 #   - name: "cf-tcp"
 #     server: "cf.esrrhs.xyz:60000"
 #     server_proto: "tcp"
 #     key: "your-auth-key"
-#     priority: 2             # 第二优先级
+#     priority: 2             # second priority
 #     bandwidth: 200
 #   - name: "cf-ricmp"
 #     server: "cf.esrrhs.xyz"
 #     server_proto: "ricmp"
 #     key: "your-auth-key"
-#     priority: 2             # 第二优先级
+#     priority: 2             # second priority
 #     bandwidth: 120
 #   - name: "cf-rudp"
 #     server: "cf.esrrhs.xyz:60000"
 #     server_proto: "rudp"
 #     key: "your-auth-key"
-#     priority: 2             # 第二优先级
+#     priority: 2             # second priority
 #     bandwidth: 150
 #   - name: "cf-kcp"
 #     server: "cf.esrrhs.xyz:60001"
 #     server_proto: "kcp"
 #     key: "your-auth-key"
-#     priority: 2             # 第二优先级
+#     priority: 2             # second priority
 #     bandwidth: 100
 #     kcpfecdata: 10
 #     kcpfecparity: 3
-#   # rhttp (HTTP/1.1 或 h2c 隧道) 信道：基于 HTTP 长轮询与连接复用，适合穿透严格的 HTTP 代理/防火墙。
+#   # rhttp (HTTP/1.1 or h2c tunnel) channel: HTTP long polling plus connection
+#   # reuse, suited to strict HTTP proxies and firewalls.
 #   - name: "cf-rhttp"
 #     server: "cf.esrrhs.xyz:80"
 #     server_proto: "rhttp"
 #     key: "your-auth-key"
-#     priority: 2             # 第二优先级（备用）
+#     priority: 2             # second priority (backup)
 #     bandwidth: 80
-#   # pingtunnel (ICMP 隧道) 信道：server_proto 填 pingtunnel，对端需运行 pingtunnel server。
-#   # server 只填主机（端口会被忽略）；key 是 pingtunnel 的统一共享密码（最少 8 位）；
-#   # encrypt 可选加密算法覆盖（chacha20 / aes256 / aes128，默认 chacha20，流量始终加密）。
-#   # 需要 root 权限（原始 ICMP 套接字）；同优先级内排在其他协议之后，适合作兜底。
+#   # pingtunnel (ICMP tunnel) channel: set server_proto to pingtunnel, and the
+#   # peer runs a pingtunnel server. server takes the host only (the port is
+#   # ignored); key is pingtunnel's shared password (at least 8 characters);
+#   # encrypt optionally overrides the cipher (chacha20 / aes256 / aes128,
+#   # default chacha20, traffic is always encrypted).
+#   # Needs root (raw ICMP socket); ranked behind the other protocols in the same
+#   # priority, which makes it a good last resort.
 #   - name: "pt-icmp"
 #     server: "pt.esrrhs.xyz"
 #     server_proto: "pingtunnel"
 #     key: "your-strong-password"
 #     encrypt: "chacha20"
-#     priority: 3             # 第三优先级（兜底）
+#     priority: 3             # third priority (last resort)
 #     bandwidth: 20
-#   # rdns (DNS 隧道) 信道：server_proto 填 rdns，对端需运行 spp rdns 服务端。
+#   # rdns (DNS tunnel) channel: set server_proto to rdns; the peer must run the
+#   # spp rdns server.
 #   - name: "cf-rdns"
 #     server: "ns1.example.com:53"
 #     server_proto: "rdns"
 #     key: "your-auth-key"
-#     rdnsdomain: "tunnel.example.com"  # 必需：RDNS 隧道基础域名
-#     rdnsupstream: "1.1.1.1:53"        # 可选：非隧道查询的上游 DNS 服务器
-#     rdnspsk: "your-psk"               # 可选：底层 AES-GCM 载荷加密密钥
-#     rdnsquerytype: "TXT"              # 可选：TXT (默认) 或 NULL
+#     rdnsdomain: "tunnel.example.com"  # required: RDNS tunnel base domain
+#     rdnsupstream: "1.1.1.1:53"        # optional: upstream DNS for non-tunnel queries
+#     rdnspsk: "your-psk"               # optional: AES-GCM payload encryption key
+#     rdnsquerytype: "TXT"              # optional: TXT (default) or NULL
 #     priority: 3
 #     bandwidth: 10
-#   # SOCKS5 节点：type 填 socks5，直接拨号（不走 SPP），支持各自的用户名密码。
-#   # 与 SPP 信道同池竞争，按 priority 分层切换，可作任意层级的备用节点。
+#   # SOCKS5 node: set type to socks5 to dial directly (no SPP), with its own
+#   # username and password.
+#   # Competes in the same pool as SPP channels, switches by priority tier, and
+#   # can serve as a backup at any tier.
 #   - name: "backup-socks5"
 #     type: socks5
 #     server: "backup.example.com"
 #     port: 1080
 #     username: "user"
 #     password: "password"
-#     priority: 3             # 第三优先级（备用）
+#     priority: 3             # third priority (backup)
 #     bandwidth: 50
 
-# 入站 SOCKS5（TCP CONNECT + UDP ASSOCIATE）。
-# 用 ":1080" 同时接受 IPv4 和 IPv6，用 "[::1]:1080" 只听 IPv6。
+# Inbound SOCKS5 (TCP CONNECT + UDP ASSOCIATE).
+# Use ":1080" to accept both IPv4 and IPv6, or "[::1]:1080" for IPv6 only.
 socks5_listen: "127.0.0.1:1080"
 
-# 入站 HTTP/HTTPS 代理（HTTP 方法 + CONNECT）
+# Inbound HTTP/HTTPS proxy (HTTP methods + CONNECT)
 http_listen: "127.0.0.1:8080"
 
-# 是否允许 IPv6 目标经 SPP 转发，默认 false。
-# 关闭时：代理域名的 AAAA 查询返回空，IPv6 字面量目标直接拒绝
-# （SOCKS5 回 0x03，HTTP 回 502），客户端会改用 IPv4。
-# 仅当 SPP 服务端有 IPv6 出口时才打开。
+# Whether IPv6 destinations may be forwarded through SPP, default false.
+# When off: AAAA queries for proxied domains return empty, and IPv6 literal
+# destinations are refused outright (SOCKS5 replies 0x03, HTTP replies 502), so
+# clients fall back to IPv4. Only enable when the SPP server has an IPv6 egress.
 # ipv6: false
 
-# 可选入站认证，SOCKS5 与 HTTP 共用
+# Optional inbound authentication, shared by SOCKS5 and HTTP
 # proxy_username: "user"
 # proxy_password: "password"
 
-# DNS：UDP、DoH (RFC 8484)、可选 DoT (RFC 7858)
+# DNS: UDP, DoH (RFC 8484) and optionally DoT (RFC 7858)
 dns_listen: "127.0.0.1:53"
 doh_listen: "127.0.0.1:8053"
 # dot_listen: ":853"
@@ -115,9 +123,9 @@ doh_listen: "127.0.0.1:8053"
 direct_dns: "114.114.114.114:53"
 doh_url: "https://223.5.5.5/dns-query"
 
-# 分流：域名与网段直连，其余走 SPP
+# Routing: domains and CIDRs go direct, everything else through SPP
 # geoip_file: "GeoLite2-Country.mmdb"
-# skip_country: "CN"             # 跳过分流直连的国家 ISO 代码，支持逗号分隔多个（如 CN,HK），或 none 禁用，默认 CN
+# skip_country: "CN"             # ISO country codes routed direct, comma separated (e.g. CN,HK), or none to disable, default CN
 # china_domains: "direct-domains.txt"   # user-supplied direct domain list
 # gfw_domains: "proxy-domains.txt"     # user-supplied proxy domain list
 # direct_domains:
@@ -127,25 +135,26 @@ doh_url: "https://223.5.5.5/dns-query"
 #   - "192.168.0.0/16"
 #   - "10.0.0.0/8"
 
-# 统计 API：对外提供实时与历史数据，供网页看板查看。
-# 开启后需要 token 访问；留空时会自动生成并打印在日志里。
-# api_listen: "127.0.0.1:9090"   # 只有本机能访问；用 "0.0.0.0:9090" 对外开放
-# api_token: "change-me"         # 建议显式设置；设为 "none" 关闭鉴权（仅建议内网）
-# api_origins: ["*"]             # 浏览器跨域白名单；["none"] 关闭 CORS（反代同源时用）
-# api_dashboard: true            # 在 http://<api_listen>/ 提供内置看板
-# api_pprof: false               # 抓热点时才开：/debug/pprof/ 需要管理 token，会暴露域名与堆栈
+# Statistics API: exposes live and historical data for the web dashboard.
+# Once enabled, access needs a token; when left empty one is generated and logged.
+# api_listen: "127.0.0.1:9090"   # local access only; use "0.0.0.0:9090" to expose it
+# api_token: "change-me"         # set this explicitly; use "none" to disable auth (LAN only)
+# api_origins: ["*"]             # browser CORS allow-list; ["none"] disables CORS (for a same-origin reverse proxy)
+# api_dashboard: true            # serve the built-in dashboard at http://<api_listen>/
+# api_pprof: false               # enable only when profiling: /debug/pprof/ needs the admin token and exposes domains and stacks
 
-# 页面与 API 分机部署时的加固（见 README「把页面和 API 分开部署」）：
-# api_readonly_token: ""         # 只读 token：只能 GET，即便泄露也清不掉统计数据
-# api_allowed_cidrs:             # 只允许这些"对端"连进来，填反代机器的地址
+# Hardening for split deployments (see README "Deploying the page away from the relay"):
+# api_readonly_token: ""         # read-only token: GET only, so a leak cannot wipe the statistics
+# api_allowed_cidrs:             # only these "peers" may connect: fill in the reverse proxy's address
 #   - "10.0.0.1/32"
-# api_trusted_proxies:           # 只有这些来源发来的 X-Forwarded-For 才被采信
+# api_trusted_proxies:           # only X-Forwarded-For from these sources is trusted
 #   - "10.0.0.1/32"
-# api_client_cidrs:              # 可选：再按反代透传的真实访客 IP 过滤（需配合上一项）
+# api_client_cidrs:              # optional: also filter on the real visitor IP forwarded by the proxy (needs the entry above)
 #   - "203.0.113.0/24"
 
-# 统计数据的落盘与保留时长。历史按分钟聚合，重启后自动恢复。
-# stats_file: "stats.json"       # 默认：开启 API 时用工作目录下的 stats.json
-# stats_history_hours: 24        # 保留多少小时（最大 720）
+# Where statistics are stored and how long they are kept. History is aggregated
+# per minute and restored automatically after a restart.
+# stats_file: "stats.json"       # default: stats.json in the working directory when the API is on
+# stats_history_hours: 24        # retention in hours (max 720)
 
 loglevel: "info"

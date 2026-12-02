@@ -1,7 +1,7 @@
 // Shared display formatting. The three views all show byte counts and speeds,
 // and a second copy of these rules is how the same number ends up looking
 // different on two pages.
-import { locale, t } from "./i18n";
+import { t } from "./i18n";
 
 export function fmtBytes(n?: number | null): string {
   if (!n || n <= 0) return "0 B";
@@ -22,7 +22,7 @@ export function fmtBps(n?: number | null): string {
 // fmtAge renders a session age given in milliseconds. Values are coarse on
 // purpose: a connection list refreshing every second does not need millisecond
 // precision, and the short forms keep the column narrow. The unit suffixes are
-// abbreviations of seconds/minutes/hours/days, identical in both languages.
+// abbreviations of seconds/minutes/hours/days.
 export function fmtAge(ms?: number | null): string {
   if (!ms || ms <= 0) return "0s";
   const s = Math.floor(ms / 1000);
@@ -35,8 +35,7 @@ export function fmtAge(ms?: number | null): string {
 }
 
 // fmtUptime is the dashboard variant: it spells the units out, so they come
-// from the catalogue ("2天3时" / "2d 3h") instead of being baked into the
-// format string.
+// from the catalogue ("2d 3h") instead of being baked into the format string.
 export function fmtUptime(seconds?: number | null): string {
   if (!seconds || seconds <= 0) return "-";
   const d = Math.floor(seconds / 86400);
@@ -49,24 +48,20 @@ export function fmtUptime(seconds?: number | null): string {
   return t("fmt.uptimeS", { s });
 }
 
-// fmtCountry turns an ISO 3166-1 alpha-2 code into the country name in the
-// current UI language. The mapping comes from Intl.DisplayNames, which the
-// Chromium runtime ships: a 250-entry table in the catalogue would be a second
-// source of truth that goes stale every time a country renames itself.
-const regionNames = new Map<string, Intl.DisplayNames>();
+// fmtCountry turns an ISO 3166-1 alpha-2 code into the country name in
+// English. The mapping comes from Intl.DisplayNames, which the Chromium
+// runtime ships: a 250-entry table in the catalogue would be a second source
+// of truth that goes stale every time a country renames itself.
+let regionNames: Intl.DisplayNames | undefined;
 
 export function fmtCountry(code?: string | null): string {
   const cc = (code ?? "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(cc)) return "";
   try {
-    let dn = regionNames.get(locale.value);
-    if (!dn) {
-      dn = new Intl.DisplayNames([locale.value === "en" ? "en" : "zh-CN"], {
-        type: "region",
-      });
-      regionNames.set(locale.value, dn);
+    if (!regionNames) {
+      regionNames = new Intl.DisplayNames(["en"], { type: "region" });
     }
-    return dn.of(cc) ?? cc;
+    return regionNames.of(cc) ?? cc;
   } catch {
     // Runtime without Intl.DisplayNames, or a code ICU does not know: the
     // code itself still tells the user more than an empty line.
@@ -80,7 +75,7 @@ export function fmtCountry(code?: string | null): string {
 export function fmtHM(unix?: number | null): string {
   if (!unix) return "";
   const d = new Date(unix * 1000);
-  return d.toLocaleTimeString(locale.value === "en" ? "en-GB" : "zh-CN", {
+  return d.toLocaleTimeString("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -88,12 +83,12 @@ export function fmtHM(unix?: number | null): string {
 }
 
 // fmtClock renders a unix timestamp as HH:MM:SS, which is what all three
-// tables want for "when". The locale decides the format (en-GB keeps the
-// 24-hour clock that a dense table needs, unlike en-US).
+// tables want for "when". en-GB keeps the 24-hour clock that a dense table
+// needs, unlike en-US.
 export function fmtClock(unix?: number | null): string {
   if (!unix) return "-";
   const d = new Date(unix * 1000);
-  return d.toLocaleTimeString(locale.value === "en" ? "en-GB" : "zh-CN", {
+  return d.toLocaleTimeString("en-GB", {
     hour12: false,
   });
 }

@@ -15,7 +15,7 @@ import {
   type DestGroup,
   type DestRow,
 } from "../dest-group";
-import { errText, locale, t } from "../i18n";
+import { errText, t } from "../i18n";
 
 const lifetime = ref<stats.LifetimeStats | null>(null);
 const domains = ref<stats.DomainStat[]>([]);
@@ -125,18 +125,18 @@ const appGroupOf = (side: "direct" | "proxy") =>
 const appActiveSide = ref<"direct" | "proxy">("direct");
 const hasAppData = computed(() => processes.value.length > 0);
 
-const destLabels = () => ({ unnamed: t("stats.unnamed"), lang: locale.value });
+const destLabels = () => ({ unnamed: t("stats.unnamed") });
 const directGroup = computed(() => buildDestGroup(domains.value, "direct", destLabels()));
 const proxyGroup = computed(() => buildDestGroup(domains.value, "proxy", destLabels()));
 const hasData = computed(() => domains.value.length > 0);
 const groupOf = (side: "direct" | "proxy") => (side === "direct" ? directGroup.value : proxyGroup.value);
 
-// One side at a time: 国内 and 国外 are separate views, not two stacked
+// One side at a time: domestic and foreign are separate views, not two stacked
 // blocks — the card stays half as tall and the ranking reads on its own.
 const activeSide = ref<"direct" | "proxy">("direct");
 
 // The page's top-level tabs: totals, destination breakdown, application
-// breakdown. Each keeps its own 国内/国外 sub-tabs inside.
+// breakdown. Each keeps its own domestic/foreign sub-tabs inside.
 const pageTab = ref<"totals" | "dest" | "app">("totals");
 
 const expanded = ref(new Set<string>());

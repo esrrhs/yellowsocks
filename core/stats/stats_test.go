@@ -327,7 +327,7 @@ func TestSaveAndLoad(t *testing.T) {
 	ov := loaded.Overview()
 	// Session counters are per launch: the file carries them for the record,
 	// but a new collector starts at zero. What has to survive is the lifetime
-	// totals (the home page's "本次" cards are the ones that reset).
+	// totals (the home page's "session" cards are the ones that reset).
 	if ov.Totals.Total() != 0 || ov.Totals.Conns != 0 || ov.Proxy.Upload != 0 {
 		t.Fatalf("session counters restored from disk: totals=%+v proxy=%+v", ov.Totals, ov.Proxy)
 	}

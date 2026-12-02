@@ -1,32 +1,34 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>黄袜子 · 中继运行面板</title>
+<title>YellowSocks · Relay Operations Dashboard</title>
 <style>
 /* ============================================================
-   yellowsocks 运行面板
-   单文件、无构建、无外部依赖（不加载任何 CDN / 字体 / 图表库）。
-   直接双击打开也能跑，或整份丢到任意静态托管上，再在「设置」里
-   填上 API 地址即可。
-   设计语言：工程仪表纸 —— 暖白纸面、发丝线、等宽表格数字、
-   朱红/靛蓝双色，不走常见的深色卡片那套。
+   yellowsocks operations dashboard
+   Single file, no build, no external dependencies (no CDN, fonts or
+   chart library is loaded). Double-clicking the file works, or drop the
+   whole thing on any static host and fill in the API address under
+   "Settings".
+   Design language: engineering ledger paper — warm white paper, hairline
+   rules, tabular mono figures, vermilion/indigo two-tone, deliberately
+   not the usual dark-card look.
    ============================================================ */
 
 :root{
   --paper:#F4F2ED; --paper2:#EDEAE2;
   --ink:#191712; --ink2:#5A544B; --ink3:#948C7D;
   --rule:#DCD7CB; --rule2:#C5BFAF;
-  --up:#C0472B;      /* 上传 client -> target */
-  --down:#2C4E7C;    /* 下载 target -> client */
+  --up:#C0472B;      /* upload client -> target */
+  --down:#2C4E7C;    /* download target -> client */
   --ok:#4A6B3C; --warn:#A8681B; --dead:#9A9284;
   --sans:"Helvetica Neue",Helvetica,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,"JetBrains Mono",Consolas,"Liberation Mono",monospace;
 }
-/* 主题由脚本挂在 <html data-theme> 上：auto 会先解析成 light/dark 再写上去，
-   所以这里只需要一份深色变量。 */
+/* The theme is written onto <html data-theme> by the script: auto resolves
+   to light/dark first, so one dark variable set is all that is needed here. */
 html[data-theme="dark"]{
   --paper:#171613; --paper2:#1D1B17;
   --ink:#EEEAE0; --ink2:#A8A196; --ink3:#7C7568;
@@ -47,7 +49,7 @@ body{
 .mono{font-family:var(--mono)}
 a{color:inherit}
 
-/* ---------- 报头 ---------- */
+/* ---------- masthead ---------- */
 .masthead{
   display:flex;align-items:flex-end;justify-content:space-between;gap:16px;
   padding:22px 0 8px;border-bottom:2px solid var(--ink);margin-bottom:0;
@@ -69,7 +71,7 @@ a{color:inherit}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
 #clock{font:400 12px/1 var(--mono);color:var(--ink2);letter-spacing:.06em}
 
-/* ---------- 按钮 / 控件 ---------- */
+/* ---------- buttons / controls ---------- */
 button,.btn{
   font:500 11px/1 var(--sans);letter-spacing:.12em;color:var(--ink);
   background:transparent;border:1px solid var(--rule2);padding:7px 11px;cursor:pointer;
@@ -85,14 +87,14 @@ input,select{
 }
 input:focus,select:focus{outline:1px solid var(--ink);outline-offset:-1px}
 
-/* ---------- 状态条 ---------- */
+/* ---------- banner ---------- */
 .banner{
   margin:0;padding:9px 12px;border-bottom:1px solid var(--rule2);
   font:400 12px/1.5 var(--mono);color:var(--up);background:var(--paper2);
 }
 .banner b{font-weight:600;letter-spacing:.1em}
 
-/* ---------- 通栏数字 ---------- */
+/* ---------- full-width figures ---------- */
 .lede{
   display:grid;grid-template-columns:repeat(6,1fr);
   border-bottom:1px solid var(--ink);
@@ -105,7 +107,7 @@ input:focus,select:focus{outline:1px solid var(--ink);outline-offset:-1px}
 .n{font:400 10px/1.4 var(--mono);color:var(--ink3);margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .v.up{color:var(--up)} .v.down{color:var(--down)}
 
-/* ---------- 分区 ---------- */
+/* ---------- sections ---------- */
 section{margin-top:34px}
 .band-head{
   display:flex;align-items:baseline;gap:12px;
@@ -124,10 +126,11 @@ section{margin-top:34px}
 .legend span i{width:14px;height:2px;display:block}
 .legend span.off{opacity:.35}
 
-/* ---------- 图表 ---------- */
+/* ---------- chart ---------- */
 .chart{position:relative;width:100%;height:210px}
 .chart svg{display:block;width:100%;height:100%}
-/* 图元用 class 上色：SVG 呈现属性里写 var() 在部分浏览器不生效 */
+/* Primitives take their colour from a class: var() inside SVG presentation
+   attributes does not work in some browsers */
 .chart text{font-family:var(--mono);font-size:9px;fill:var(--ink3)}
 .chart .grid{stroke:var(--rule);stroke-width:1}
 .chart .grid.z{stroke:var(--rule2)}
@@ -152,12 +155,12 @@ section{margin-top:34px}
   font:400 11px/1 var(--mono);letter-spacing:.14em;color:var(--ink3);
 }
 
-/* ---------- 栅格 ---------- */
+/* ---------- grid ---------- */
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:26px}
 .grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:26px}
 .panel{min-width:0}
 
-/* ---------- 分流条 ---------- */
+/* ---------- split bars ---------- */
 .split{margin-bottom:14px}
 .split .row{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:5px}
 .split .row b{font:500 10px/1 var(--sans);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
@@ -171,7 +174,7 @@ section{margin-top:34px}
 }
 .splitfoot b{font-weight:400;color:var(--ink2)}
 
-/* ---------- 排名列表 ---------- */
+/* ---------- ranked list ---------- */
 .rank{list-style:none;margin:0;padding:0}
 .rank li{
   position:relative;display:flex;align-items:center;gap:10px;
@@ -188,7 +191,7 @@ section{margin-top:34px}
 .rank .cnt{position:relative;flex:none;font:400 10px/1 var(--mono);color:var(--ink3);min-width:46px;text-align:right}
 .rank .dot{flex:none;width:6px;height:6px;display:block}
 
-/* ---------- 表格 ---------- */
+/* ---------- tables ---------- */
 table{width:100%;border-collapse:collapse}
 th{
   font:500 10px/1 var(--sans);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase;
@@ -205,7 +208,7 @@ td:first-child{color:var(--ink);max-width:230px;overflow:hidden;text-overflow:el
 tbody tr:hover td{background:var(--paper2);color:var(--ink)}
 .scroll{max-height:290px;overflow-y:auto}
 
-/* ---------- 标签 ---------- */
+/* ---------- tags ---------- */
 .tag{
   display:inline-block;font:500 9.5px/1 var(--mono);letter-spacing:.1em;
   padding:3px 5px;border:1px solid var(--rule2);color:var(--ink2);
@@ -215,7 +218,7 @@ tbody tr:hover td{background:var(--paper2);color:var(--ink)}
 .tag.ok{color:var(--ok);border-color:var(--ok)}
 .tag.bad{color:var(--warn);border-color:var(--warn)}
 
-/* ---------- 错误日志 ---------- */
+/* ---------- error log ---------- */
 .log{list-style:none;margin:0;padding:0;max-height:290px;overflow-y:auto}
 .log li{
   display:grid;grid-template-columns:62px 58px 1fr;gap:9px;align-items:baseline;
@@ -237,14 +240,14 @@ tbody tr:hover td{background:var(--paper2);color:var(--ink)}
 .mini .track i{display:block;height:100%;background:var(--ink3)}
 .mini .l span{flex:none;color:var(--ink3)}
 
-/* ---------- 页脚 ---------- */
+/* ---------- footer ---------- */
 footer{
   margin-top:38px;padding-top:12px;border-top:1px solid var(--ink);
   display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
   font:400 10.5px/1.6 var(--mono);color:var(--ink3);
 }
 
-/* ---------- 抽屉 ---------- */
+/* ---------- drawer ---------- */
 .drawer{
   position:fixed;top:0;right:0;bottom:0;width:340px;max-width:92vw;z-index:50;
   background:var(--paper);border-left:1px solid var(--ink);
@@ -285,14 +288,14 @@ footer{
         <circle cx="9" cy="9" r="1.8" fill="var(--down)"/>
         <circle cx="23" cy="5" r="1.8" fill="var(--up)"/>
       </svg>
-      <h1>黄袜子</h1>
-      <div class="sub" id="brand-sub">中继运行面板</div>
+      <h1>YellowSocks</h1>
+      <div class="sub" id="brand-sub">Relay operations dashboard</div>
     </div>
     <div class="meta">
       <span class="live" id="live"><i></i>LIVE</span>
       <span class="mono" id="clock">--:--:--</span>
-      <button id="btn-theme" title="切换浅色 / 深色">◐</button>
-      <button id="btn-set" aria-pressed="false">设置</button>
+      <button id="btn-theme" title="Toggle light / dark">◐</button>
+      <button id="btn-set" aria-pressed="false">Settings</button>
     </div>
   </header>
 
@@ -300,32 +303,32 @@ footer{
 
   <section class="lede" style="margin-top:0">
     <div class="cell">
-      <div class="k">活跃连接</div>
+      <div class="k">Active connections</div>
       <div class="v" id="m-conns">–</div>
       <div class="n" id="m-conns-note">–</div>
     </div>
     <div class="cell">
-      <div class="k">下载速率</div>
+      <div class="k">Download rate</div>
       <div class="v" id="m-dl">–</div>
       <div class="n" id="m-dl-note">–</div>
     </div>
     <div class="cell">
-      <div class="k">上传速率</div>
+      <div class="k">Upload rate</div>
       <div class="v" id="m-ul">–</div>
       <div class="n" id="m-ul-note">–</div>
     </div>
     <div class="cell">
-      <div class="k">累计下载</div>
+      <div class="k">Total download</div>
       <div class="v" id="m-tot-dl">–</div>
       <div class="n" id="m-tot-dl-note">–</div>
     </div>
     <div class="cell">
-      <div class="k">累计上传</div>
+      <div class="k">Total upload</div>
       <div class="v" id="m-tot-ul">–</div>
       <div class="n" id="m-tot-ul-note">–</div>
     </div>
     <div class="cell">
-      <div class="k">已运行</div>
+      <div class="k">Uptime</div>
       <div class="v" id="m-up">–</div>
       <div class="n" id="m-up-note">–</div>
     </div>
@@ -333,62 +336,62 @@ footer{
 
   <section>
     <div class="band-head">
-      <span class="no">01</span><h2>流量</h2>
+      <span class="no">01</span><h2>Traffic</h2>
       <div class="ctl">
         <span class="legend">
-          <span id="lg-dl"><i style="background:var(--down)"></i>下载</span>
-          <span id="lg-ul"><i style="background:var(--up)"></i>上传</span>
+          <span id="lg-dl"><i style="background:var(--down)"></i>Download</span>
+          <span id="lg-ul"><i style="background:var(--up)"></i>Upload</span>
         </span>
         <span class="seg" id="seg-range">
-          <button data-range="30m">30分</button>
-          <button data-range="1h">1时</button>
-          <button data-range="6h">6时</button>
-          <button data-range="24h">24时</button>
+          <button data-range="30m">30m</button>
+          <button data-range="1h">1h</button>
+          <button data-range="6h">6h</button>
+          <button data-range="24h">24h</button>
         </span>
       </div>
     </div>
-    <div class="chart" id="chart"><div class="empty">载入中</div></div>
+    <div class="chart" id="chart"><div class="empty">Loading</div></div>
     <div class="tip" id="tip"></div>
     <div class="hint" id="chart-note" style="margin-top:8px"></div>
   </section>
 
   <section class="grid3">
     <div class="panel">
-      <div class="band-head"><span class="no">02</span><h2>分流</h2></div>
+      <div class="band-head"><span class="no">02</span><h2>Split</h2></div>
       <div class="split">
-        <div class="row"><b>按字节</b><span id="sp-bytes-l">–</span></div>
+        <div class="row"><b>By bytes</b><span id="sp-bytes-l">–</span></div>
         <div class="bar"><i class="d" id="sp-bytes-d" style="width:50%"></i><i class="p" id="sp-bytes-p" style="width:50%"></i></div>
-        <div class="splitfoot"><span><b id="sp-bytes-dr">–</b> 直连</span><span><b id="sp-bytes-pr">–</b> 代理</span></div>
+        <div class="splitfoot"><span><b id="sp-bytes-dr">–</b> direct</span><span><b id="sp-bytes-pr">–</b> proxy</span></div>
       </div>
       <div class="split">
-        <div class="row"><b>按连接</b><span id="sp-conns-l">–</span></div>
+        <div class="row"><b>By connection</b><span id="sp-conns-l">–</span></div>
         <div class="bar"><i class="d" id="sp-conns-d" style="width:50%"></i><i class="p" id="sp-conns-p" style="width:50%"></i></div>
-        <div class="splitfoot"><span><b id="sp-conns-dr">–</b> 直连</span><span><b id="sp-conns-pr">–</b> 代理</span></div>
+        <div class="splitfoot"><span><b id="sp-conns-dr">–</b> direct</span><span><b id="sp-conns-pr">–</b> proxy</span></div>
       </div>
-      <div class="k" style="margin-top:20px">代理域名</div>
+      <div class="k" style="margin-top:20px">Proxied domains</div>
       <ul class="rank" id="rank-proxy"></ul>
-      <div class="k" style="margin-top:16px">直连域名</div>
+      <div class="k" style="margin-top:16px">Direct domains</div>
       <ul class="rank" id="rank-direct"></ul>
     </div>
 
     <div class="panel">
-      <div class="band-head"><span class="no">03</span><h2>域名</h2>
+      <div class="band-head"><span class="no">03</span><h2>Domains</h2>
         <div class="ctl"><span class="hint" id="dom-note"></span></div>
       </div>
       <ul class="rank" id="rank-domains"></ul>
     </div>
 
     <div class="panel">
-      <div class="band-head"><span class="no">04</span><h2>SPP 节点</h2></div>
+      <div class="band-head"><span class="no">04</span><h2>SPP nodes</h2></div>
       <table id="tbl-nodes"><thead><tr>
-        <th>节点</th><th>协议</th><th>延迟</th><th>连接</th><th>下行</th><th>上行</th><th>状态</th>
+        <th>Node</th><th>Proto</th><th>RTT</th><th>Conns</th><th>Down</th><th>Up</th><th>Status</th>
       </tr></thead><tbody></tbody></table>
       <div class="k" style="margin-top:20px">DNS</div>
       <div class="dnsgrid" style="margin-top:10px">
-        <div class="cell"><div class="k">查询</div><div class="v" id="d-q" style="font-size:20px">–</div></div>
-        <div class="cell"><div class="k">命中</div><div class="v" id="d-hit" style="font-size:20px">–</div></div>
-        <div class="cell"><div class="k">失败</div><div class="v" id="d-fail" style="font-size:20px">–</div></div>
-        <div class="cell"><div class="k">解析源</div><div class="v" id="d-up" style="font-size:20px">–</div></div>
+        <div class="cell"><div class="k">Queries</div><div class="v" id="d-q" style="font-size:20px">–</div></div>
+        <div class="cell"><div class="k">Cache hits</div><div class="v" id="d-hit" style="font-size:20px">–</div></div>
+        <div class="cell"><div class="k">Failures</div><div class="v" id="d-fail" style="font-size:20px">–</div></div>
+        <div class="cell"><div class="k">Upstream</div><div class="v" id="d-up" style="font-size:20px">–</div></div>
       </div>
       <div class="mini" id="d-mini"></div>
     </div>
@@ -396,22 +399,22 @@ footer{
 
   <section class="grid2">
     <div class="panel">
-      <div class="band-head"><span class="no">05</span><h2>活跃连接</h2>
+      <div class="band-head"><span class="no">05</span><h2>Active connections</h2>
         <div class="ctl">
-          <input id="conn-filter" placeholder="过滤域名 / 客户端" style="width:180px">
+          <input id="conn-filter" placeholder="Filter domain / client" style="width:180px">
           <span class="hint" id="conn-note"></span>
         </div>
       </div>
       <div class="scroll">
         <table id="tbl-conns"><thead><tr>
-          <th>目标</th><th data-k="proto">协议</th><th data-k="decision">路由</th>
-          <th data-k="age">时长</th><th data-k="uprate">↑ 实时</th><th data-k="downrate">↓ 实时</th><th data-k="up">上行累计</th><th data-k="down">下行累计</th>
+          <th>Target</th><th data-k="proto">Proto</th><th data-k="decision">Route</th>
+          <th data-k="age">Age</th><th data-k="uprate">↑ live</th><th data-k="downrate">↓ live</th><th data-k="up">Up total</th><th data-k="down">Down total</th>
         </tr></thead><tbody></tbody></table>
       </div>
     </div>
 
     <div class="panel">
-      <div class="band-head"><span class="no">06</span><h2>错误</h2>
+      <div class="band-head"><span class="no">06</span><h2>Errors</h2>
         <div class="ctl"><span class="hint" id="err-note"></span></div>
       </div>
       <ul class="log" id="log-errors"></ul>
@@ -419,50 +422,50 @@ footer{
   </section>
 
   <footer>
-    <div id="foot-left">数据来源 /api/v1 · 面板为单文件静态页</div>
+    <div id="foot-left">Data source /api/v1 · single-file static page</div>
     <div id="foot-right">–</div>
   </footer>
 </div>
 
 <div class="shade" id="shade" hidden></div>
 <div class="drawer" id="drawer" hidden>
-  <h3>设置</h3>
+  <h3>Settings</h3>
   <div class="f">
-    <label for="server">API 地址</label>
-    <input id="server" placeholder="留空 = 同源，如 http://10.0.0.2:9090">
-    <div class="note">页面与 API 分开部署时填 B 机地址；该地址需开启 api_origins 允许跨域。</div>
+    <label for="server">API address</label>
+    <input id="server" placeholder="Empty = same origin, e.g. http://10.0.0.2:9090">
+    <div class="note">Fill in machine B's address when the page and the API are deployed separately; that server must set api_origins to allow this origin.</div>
   </div>
   <div class="f">
     <label for="token">Token</label>
-    <input id="token" placeholder="管理员或只读 token">
-    <div class="note">仅保存在本机 localStorage。更安全的做法是让反代持有 token，页面留空。</div>
+    <input id="token" placeholder="Admin or read-only token">
+    <div class="note">Stored only in this browser's localStorage. Safer: let the reverse proxy hold the token and leave this empty.</div>
   </div>
   <div class="f">
-    <label for="refresh">自动刷新</label>
+    <label for="refresh">Auto-refresh</label>
     <select id="refresh">
-      <option value="3">3 秒</option>
-      <option value="10">10 秒</option>
-      <option value="30">30 秒</option>
-      <option value="0">关闭</option>
+      <option value="3">3 s</option>
+      <option value="10">10 s</option>
+      <option value="30">30 s</option>
+      <option value="0">Off</option>
     </select>
   </div>
   <div class="f">
-    <label for="theme">主题</label>
+    <label for="theme">Theme</label>
     <select id="theme">
-      <option value="auto">跟随系统</option>
-      <option value="light">浅色</option>
-      <option value="dark">深色</option>
+      <option value="auto">Follow system</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
     </select>
   </div>
   <div class="f">
-    <label>链接预填</label>
-    <div class="note">用 ?server=http://host:9090&amp;token=xxx&amp;theme=light 打开本页可直接带参。</div>
+    <label>Link prefill</label>
+    <div class="note">Open this page as ?server=http://host:9090&amp;token=xxx&amp;theme=light to prefill the fields.</div>
   </div>
   <div class="acts">
-    <button id="btn-close">关闭</button>
-    <button id="btn-export">导出快照</button>
-    <button id="btn-reset">重置统计</button>
-    <button id="btn-clear">清除本机配置</button>
+    <button id="btn-close">Close</button>
+    <button id="btn-export">Export snapshot</button>
+    <button id="btn-reset">Reset statistics</button>
+    <button id="btn-clear">Clear local settings</button>
   </div>
 </div>
 
@@ -473,7 +476,7 @@ footer{
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
 
-  // ---------- 设置：同源为默认，也可指向任意主机 ----------
+  // ---------- settings: same origin by default, any host otherwise ----------
   var sameOrigin = (/^https?:$/.test(location.protocol)) ? location.origin : '';
   function normalizeBase(v) {
     v = (v || '').trim().replace(/\/+$/, '');
@@ -495,7 +498,7 @@ footer{
   var savedRefresh = localStorage.getItem('ys_refresh');
   refreshEl.value = savedRefresh || '10';
 
-  // ---------- 主题：auto 解析成 light/dark 后写到 <html> ----------
+  // ---------- theme: auto resolves to light/dark and is written to <html> ----------
   var themeEl = $('theme');
   var darkMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   var themeFromUrl = params.get('theme');
@@ -523,7 +526,7 @@ footer{
     lastAt: 0, timer: null, rangeBtns: null
   };
 
-  // ---------- 请求 ----------
+  // ---------- requests ----------
   function api(path, opts) {
     var base = normalizeBase(serverEl.value);
     var url = base ? base + '/' + path : path;
@@ -537,7 +540,7 @@ footer{
       });
   }
 
-  // ---------- 格式化 ----------
+  // ---------- formatting ----------
   var UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   function fmtBytes(n) {
     if (n === null || n === undefined || isNaN(n)) return '–';
@@ -554,10 +557,10 @@ footer{
     sec = Math.max(0, Math.floor(sec));
     var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600),
         m = Math.floor(sec % 3600 / 60), s = sec % 60;
-    if (d) return d + '天' + h + '时';
-    if (h) return h + '时' + m + '分';
-    if (m) return m + '分' + s + '秒';
-    return s + '秒';
+    if (d) return d + 'd ' + h + 'h';
+    if (h) return h + 'h ' + m + 'm';
+    if (m) return m + 'm ' + s + 's';
+    return s + 's';
   }
   function fmtClock(ts) {
     var d = new Date(ts * 1000), p = function (x) { return x < 10 ? '0' + x : '' + x; };
@@ -575,43 +578,43 @@ footer{
     for (var i = 0; i < mults.length; i++) if (e * mults[i] >= raw) return e * mults[i];
     return e * 8;
   }
-  // version.String() 已经是 "YellowSocks 2.0.0 (commit: …)" 这种长串，别再加 v 前缀
+  // version.String() already reads like "YellowSocks 2.0.0 (commit: …)", so do not add a v prefix
   function shortVer(v) { return v ? String(v).trim().split(/\s+/).slice(0, 2).join(' ') : ''; }
 
-  // ---------- 通栏 ----------
+  // ---------- full-width figures ----------
   function renderLede(ov, status) {
     $('m-conns').textContent = fmtNum(ov.active_conns);
-    $('m-conns-note').textContent = '累计 ' + fmtNum(ov.totals.conns) + ' 次 · 错误 ' + fmtNum(ov.totals.errors);
+    $('m-conns-note').textContent = 'total ' + fmtNum(ov.totals.conns) + ' · errors ' + fmtNum(ov.totals.errors);
 
     var dlEl = $('m-dl'), ulEl = $('m-ul');
     dlEl.textContent = fmtBps(ov.rate.download_bps);
     dlEl.className = 'v down';
-    $('m-dl-note').textContent = '1分 ' + fmtBps(ov.rate_1m.download_bps) + ' · 峰 ' + fmtBps(ov.peak.download_bps);
+    $('m-dl-note').textContent = '1m ' + fmtBps(ov.rate_1m.download_bps) + ' · peak ' + fmtBps(ov.peak.download_bps);
     ulEl.textContent = fmtBps(ov.rate.upload_bps);
     ulEl.className = 'v up';
-    $('m-ul-note').textContent = '1分 ' + fmtBps(ov.rate_1m.upload_bps) + ' · 峰 ' + fmtBps(ov.peak.upload_bps);
+    $('m-ul-note').textContent = '1m ' + fmtBps(ov.rate_1m.upload_bps) + ' · peak ' + fmtBps(ov.peak.upload_bps);
 
     $('m-tot-dl').textContent = fmtBytes(ov.totals.download_bytes);
-    $('m-tot-dl-note').textContent = '直连 ' + fmtBytes(ov.direct.download_bytes) + ' · 代理 ' + fmtBytes(ov.proxy.download_bytes);
+    $('m-tot-dl-note').textContent = 'direct ' + fmtBytes(ov.direct.download_bytes) + ' · proxy ' + fmtBytes(ov.proxy.download_bytes);
     $('m-tot-ul').textContent = fmtBytes(ov.totals.upload_bytes);
-    $('m-tot-ul-note').textContent = '直连 ' + fmtBytes(ov.direct.upload_bytes) + ' · 代理 ' + fmtBytes(ov.proxy.upload_bytes);
+    $('m-tot-ul-note').textContent = 'direct ' + fmtBytes(ov.direct.upload_bytes) + ' · proxy ' + fmtBytes(ov.proxy.upload_bytes);
 
     var up = status && status.uptime_seconds || ov.uptime_seconds;
     $('m-up').textContent = fmtDur(up);
-    $('m-up-note').textContent = (status && status.running ? '运行中' : '未运行') +
+    $('m-up-note').textContent = (status && status.running ? 'running' : 'stopped') +
       (status && status.version ? ' · ' + shortVer(status.version) : '');
 
-    $('brand-sub').textContent = '中继运行面板' + (status && status.version ? ' · ' + shortVer(status.version) : '');
+    $('brand-sub').textContent = 'Relay operations dashboard' + (status && status.version ? ' · ' + shortVer(status.version) : '');
   }
 
-  // ---------- 流量图 ----------
+  // ---------- traffic chart ----------
   var chartData = null, lastTraffic = null;
   function renderChart(tr) {
     var box = $('chart'), tip = $('tip');
     var pts = (tr && tr.points) || [];
     chartData = pts;
     lastTraffic = tr;
-    if (!pts.length) { box.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+    if (!pts.length) { box.innerHTML = '<div class="empty">No data</div>'; return; }
 
     var w = box.clientWidth || 900, h = box.clientHeight || 210;
     var padL = 66, padR = 8, padT = 10, padB = 22;
@@ -627,21 +630,21 @@ footer{
       if (S.showUp) max = Math.max(max, ulRate(pts[i]));
     }
     if (max <= 0) max = 1024;
-    // 刻度要能读：速率用的是 1024 进制（B/s、KB/s、MB/s），所以步长也取 2 的幂的整数倍
+    // Ticks must stay readable: rates use 1024-based units (B/s, KB/s, MB/s), so the step is an integer multiple of a power of two
     var stepY = niceByteStep(max / 4), top = Math.ceil(max / stepY) * stepY;
 
     var x = function (i) { return padL + (pts.length === 1 ? iw / 2 : iw * i / (pts.length - 1)); };
     var y = function (v) { return padT + ih - ih * (v / top); };
 
     var s = '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">';
-    // 网格 + 纵轴刻度
+    // Grid + y-axis ticks
     for (var g = 0; g <= top + 1; g += stepY) {
       var gy = y(g);
       s += '<line class="grid' + (g === 0 ? ' z' : '') + '" x1="' + padL + '" y1="' + gy.toFixed(1) +
            '" x2="' + (padL + iw) + '" y2="' + gy.toFixed(1) + '"/>';
       s += '<text x="' + (padL - 8) + '" y="' + (gy + 3).toFixed(1) + '" text-anchor="end">' + fmtBps(g) + '</text>';
     }
-    // 面积 + 折线
+    // Area + line
     function series(fn, ac, sc) {
       var d = '', a = 'M ' + padL + ' ' + (padT + ih);
       for (var i = 0; i < pts.length; i++) {
@@ -655,7 +658,7 @@ footer{
     }
     if (S.showDown) s += series(dlRate, 'a-dl', 's-dl');
     if (S.showUp) s += series(ulRate, 'a-ul', 's-ul');
-    // 横轴时间
+    // x-axis time
     var ticks = Math.min(6, pts.length);
     for (var t = 0; t < ticks; t++) {
       var idx = Math.round(t * (pts.length - 1) / Math.max(1, ticks - 1));
@@ -668,7 +671,7 @@ footer{
     s += '</svg>';
     box.innerHTML = s;
 
-    // 悬停
+    // hover
     var hover = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     hover.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     hover.setAttribute('preserveAspectRatio', 'none');
@@ -690,9 +693,9 @@ footer{
       if (S.showDown) { hd.setAttribute('cx', cx); hd.setAttribute('cy', y(dlRate(p))); hd.setAttribute('opacity', '1'); }
       if (S.showUp) { hu.setAttribute('cx', cx); hu.setAttribute('cy', y(ulRate(p))); hu.setAttribute('opacity', '1'); }
       tip.innerHTML = '<em>' + fmtClock(p.t) + '</em>' +
-        '<br>下载 ' + fmtBps(dlRate(p)) + ' <em>(' + fmtBytes(p.download_bytes) + ')</em>' +
-        '<br>上传 ' + fmtBps(ulRate(p)) + ' <em>(' + fmtBytes(p.upload_bytes) + ')</em>' +
-        '<br><em>连接 ' + p.conns + ' · 错误 ' + p.errors + '</em>';
+        '<br>download ' + fmtBps(dlRate(p)) + ' <em>(' + fmtBytes(p.download_bytes) + ')</em>' +
+        '<br>upload ' + fmtBps(ulRate(p)) + ' <em>(' + fmtBytes(p.upload_bytes) + ')</em>' +
+        '<br><em>conns ' + p.conns + ' · errors ' + p.errors + '</em>';
       tip.classList.add('on');
       var tw = tip.offsetWidth, left = ev.clientX - r.left + 14;
       if (left + tw > r.width) left = ev.clientX - r.left - tw - 12;
@@ -704,14 +707,14 @@ footer{
       hl.setAttribute('opacity', '0'); hd.setAttribute('opacity', '0'); hu.setAttribute('opacity', '0');
     };
 
-    $('chart-note').textContent = '步长 ' + stepSec + ' 秒 · ' + pts.length + ' 点 · 纵轴为步长内平均速率';
+    $('chart-note').textContent = 'step ' + stepSec + 's · ' + pts.length + ' points · y-axis is the average rate within a step';
   }
-  // 换主题或改窗口宽度时重画：SVG 里的颜色靠 CSS 变量，尺寸则要按新宽度重算
+  // Redraw on theme change or width change: SVG colours come from CSS variables, but sizes have to be recomputed for the new width
   function redrawChart() { if (lastTraffic) renderChart(lastTraffic); }
 
-  // ---------- 排名列表 ----------
+  // ---------- ranked list ----------
   function rankList(el, rows, maxBytes, colorVar) {
-    if (!rows || !rows.length) { el.innerHTML = '<li class="hint">暂无数据</li>'; return; }
+    if (!rows || !rows.length) { el.innerHTML = '<li class="hint">No data</li>'; return; }
     var html = '';
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i], tot = r.upload_bytes + r.download_bytes;
@@ -720,7 +723,7 @@ footer{
         '<i class="fill" style="width:' + w + '%;background:' + colorVar + '"></i>' +
         '<span class="nm">' + esc(r.domain) + '</span>' +
         '<span class="val">' + fmtBytes(tot) + '</span>' +
-        '<span class="cnt">' + fmtNum(r.conns) + ' 次</span>' +
+        '<span class="cnt">' + fmtNum(r.conns) + '×</span>' +
         '</li>';
     }
     el.innerHTML = html;
@@ -743,7 +746,7 @@ footer{
     var dc = d.conns || 0, pc = p.conns || 0, cs = dc + pc || 1;
     $('sp-conns-d').style.width = (dc / cs * 100) + '%';
     $('sp-conns-p').style.width = (pc / cs * 100) + '%';
-    $('sp-conns-l').textContent = fmtNum(dc + pc) + ' 次';
+    $('sp-conns-l').textContent = fmtNum(dc + pc) + ' conns';
     $('sp-conns-dr').textContent = pct(dc / cs);
     $('sp-conns-pr').textContent = pct(pc / cs);
 
@@ -760,21 +763,21 @@ footer{
     var mx = 0;
     for (var i = 0; i < domains.length; i++) mx = Math.max(mx, domains[i].upload_bytes + domains[i].download_bytes);
     rankList($('rank-domains'), domains, mx, 'var(--ink)');
-    $('dom-note').textContent = domains.length + ' 条';
+    $('dom-note').textContent = domains.length + ' domains';
   }
 
-  // ---------- 节点 ----------
+  // ---------- nodes ----------
   function renderNodes(nodes) {
     var tb = $('tbl-nodes').querySelector('tbody');
-    if (!nodes.length) { tb.innerHTML = '<tr><td colspan="7" class="hint">未配置节点</td></tr>'; return; }
+    if (!nodes.length) { tb.innerHTML = '<tr><td colspan="7" class="hint">No nodes configured</td></tr>'; return; }
     var html = '';
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var rtt = (n.alive && n.rtt_ms > 0) ? n.rtt_ms + 'ms' : '–';
       var proto = n.proto ? n.proto.toUpperCase() : '–';
-      var st = n.active ? '<span class="tag p">服务中' + (n.active_conns ? ' (' + n.active_conns + ')' : '') + '</span>'
-        : n.alive ? '<span class="tag ok">就绪</span>'
-        : '<span class="tag bad">离线</span>';
+      var st = n.active ? '<span class="tag p">Serving' + (n.active_conns ? ' (' + n.active_conns + ')' : '') + '</span>'
+        : n.alive ? '<span class="tag ok">Ready</span>'
+        : '<span class="tag bad">Offline</span>';
       html += '<tr><td title="' + esc(n.server) + '">' + esc(n.name) + '</td>' +
         '<td>' + esc(proto) + '</td>' +
         '<td>' + rtt + '</td>' +
@@ -816,7 +819,7 @@ footer{
     $('d-mini').innerHTML = mini;
   }
 
-  // ---------- 活跃连接 ----------
+  // ---------- active connections ----------
   var connsCache = [];
   function renderConns(list) {
     connsCache = list || [];
@@ -843,8 +846,8 @@ footer{
     var html = '';
     for (var i = 0; i < rows.length; i++) {
       var c = rows[i];
-      var tag = c.decision === 'proxy' ? '<span class="tag p">代理</span>'
-        : c.decision === 'direct' ? '<span class="tag d">直连</span>' : '<span class="tag">–</span>';
+      var tag = c.decision === 'proxy' ? '<span class="tag p">proxy</span>'
+        : c.decision === 'direct' ? '<span class="tag d">direct</span>' : '<span class="tag">–</span>';
       html += '<tr><td title="' + esc(c.client) + ' → ' + esc(c.host) + ':' + c.port + '">' +
         esc(c.host) + ':' + c.port + (c.node ? ' <span class="hint">· ' + esc(c.node) + '</span>' : '') + '</td>' +
         '<td>' + esc(c.proto) + '</td><td>' + tag + '</td>' +
@@ -855,14 +858,14 @@ footer{
         '<td>' + fmtBytes(c.download_bytes) + '</td></tr>';
     }
     $('tbl-conns').querySelector('tbody').innerHTML = html ||
-      '<tr><td colspan="8" class="hint">' + (connsCache.length ? '无匹配' : '当前没有连接') + '</td></tr>';
-    $('conn-note').textContent = connsCache.length + ' 条' + (f ? ' · 筛出 ' + rows.length : '');
+      '<tr><td colspan="8" class="hint">' + (connsCache.length ? 'No matches' : 'No active connections') + '</td></tr>';
+    $('conn-note').textContent = connsCache.length + ' total' + (f ? ' · ' + rows.length + ' matched' : '');
   }
 
-  // ---------- 错误 ----------
+  // ---------- errors ----------
   function renderErrors(list) {
     var el = $('log-errors');
-    if (!list.length) { el.innerHTML = '<li class="hint">没有错误</li>'; $('err-note').textContent = '0 条'; return; }
+    if (!list.length) { el.innerHTML = '<li class="hint">No errors</li>'; $('err-note').textContent = '0 entries'; return; }
     var html = '';
     for (var i = list.length - 1; i >= 0; i--) {
       var e = list[i];
@@ -871,10 +874,10 @@ footer{
         '<span class="m" title="' + esc(e.message) + '">' + esc((e.host ? e.host + ' · ' : '') + e.message) + '</span></li>';
     }
     el.innerHTML = html;
-    $('err-note').textContent = list.length + ' 条';
+    $('err-note').textContent = list.length + ' entries';
   }
 
-  // ---------- 刷新 ----------
+  // ---------- refresh ----------
   var busy = false;
   function refresh() {
     if (busy) return;
@@ -906,15 +909,15 @@ footer{
       busy = false;
       $('live').classList.add('off');
       showBanner(true, e);
-      if (!lastTraffic) $('chart').innerHTML = '<div class="empty">数据不可用</div>';
+      if (!lastTraffic) $('chart').innerHTML = '<div class="empty">Data unavailable</div>';
       foot();
     });
   }
   function foot() {
     var t = S.lastAt ? fmtClockS(S.lastAt / 1000) : '–';
     var iv = refreshEl.value;
-    $('foot-right').textContent = '更新于 ' + t + ' · ' + (iv === '0' ? '自动刷新已关闭' : '每 ' + iv + ' 秒') +
-      ' · 数据来自 ' + (normalizeBase(serverEl.value) || '同源');
+    $('foot-right').textContent = 'updated ' + t + ' · ' + (iv === '0' ? 'auto-refresh off' : 'every ' + iv + 's') +
+      ' · data from ' + (normalizeBase(serverEl.value) || 'same origin');
   }
   function showBanner(on, e) {
     var b = $('banner');
@@ -922,10 +925,10 @@ footer{
     var msg = e && e.message ? e.message : String(e);
     var hint = '';
     var st = e && e.status;
-    if (st === 401 || st === 403) hint = 'token 无效或权限不足（检查 / 留空由反代注入）。';
-    else if (st === 404) hint = 'API 地址不对，或该版本没有此接口。';
-    else if (!st) hint = '连不上：地址写错、服务未启动，或跨域被拒（需在服务端配置 api_origins）。';
-    b.innerHTML = '<b>取不到数据</b> · ' + esc(msg) + ' — ' + esc(hint);
+    if (st === 401 || st === 403) hint = 'invalid token or insufficient permissions (check it, or leave it empty and let the reverse proxy inject it).';
+    else if (st === 404) hint = 'wrong API address, or this version has no such endpoint.';
+    else if (!st) hint = 'cannot connect: wrong address, service not running, or CORS rejected (set api_origins on the server).';
+    b.innerHTML = '<b>No data</b> · ' + esc(msg) + ' — ' + esc(hint);
     b.hidden = false;
   }
 
@@ -935,7 +938,7 @@ footer{
     if (iv > 0) S.timer = setInterval(refresh, iv * 1000);
   }
 
-  // ---------- 交互 ----------
+  // ---------- interaction ----------
   serverEl.addEventListener('change', function () {
     localStorage.setItem('ys_server', normalizeBase(serverEl.value));
     refresh(); foot();
@@ -955,7 +958,7 @@ footer{
     if (chartData && chartData.length) redrawChart();
   });
   $('btn-theme').addEventListener('click', function () {
-    // 先按当前实际观感切到相反的一档，再让用户可以去设置里选「跟随系统」
+    // Flip to the opposite of what is on screen now; "follow system" stays reachable in the settings drawer
     var now = document.documentElement.getAttribute('data-theme');
     themePref = now === 'dark' ? 'light' : 'dark';
     themeEl.value = themePref;
@@ -1023,14 +1026,14 @@ footer{
     }).catch(function (e) { showBanner(true, e); });
   });
   $('btn-reset').addEventListener('click', function () {
-    if (!confirm('清空统计数据？需要管理员 token，且不可撤销。')) return;
+    if (!confirm('Clear the statistics? This needs the admin token and cannot be undone.')) return;
     api('api/v1/reset', { method: 'POST' }).then(function () { refresh(); })
       .catch(function (e) { showBanner(true, e); });
   });
 
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') openDrawer(false); });
 
-  // 图表在容器内测宽绘制，窗口变化后要按新宽度重算（横竖屏、分屏拖动）
+  // The chart is measured and drawn inside its container, so a resized window needs a redraw at the new width (rotation, split-screen dragging)
   var lastW = window.innerWidth;
   window.addEventListener('resize', function () {
     if (Math.abs(window.innerWidth - lastW) < 40) return;
@@ -1043,7 +1046,7 @@ footer{
     $('clock').textContent = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }, 1000);
 
-  // ---------- 启动 ----------
+  // ---------- startup ----------
   syncRange();
   foot();
   refresh();

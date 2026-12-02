@@ -7,11 +7,10 @@
 // google.com entry, and a suffix must own the whole rightmost labels, so
 // "notgoogle.com" never matches. The lists are deliberately short — the big
 // names a person would look for — and anything unrecognised falls into the
-// page's 其他 bucket rather than being guessed at.
+// page's "other" bucket rather than being guessed at.
 
 export interface Vendor {
   id: string;
-  zh: string;
   en: string;
   suffixes: string[];
 }
@@ -22,7 +21,6 @@ export interface Vendor {
 export const vendors: Vendor[] = [
   {
     id: "google",
-    zh: "谷歌",
     en: "Google",
     suffixes: [
       "google.com", "googleapis.com", "gstatic.com", "googlevideo.com",
@@ -34,7 +32,6 @@ export const vendors: Vendor[] = [
   },
   {
     id: "apple",
-    zh: "苹果",
     en: "Apple",
     suffixes: [
       "apple.com", "icloud.com", "mzstatic.com", "me.com",
@@ -43,7 +40,6 @@ export const vendors: Vendor[] = [
   },
   {
     id: "microsoft",
-    zh: "微软",
     en: "Microsoft",
     suffixes: [
       "microsoft.com", "windows.com", "office.com", "live.com", "msedge.net",
@@ -54,85 +50,71 @@ export const vendors: Vendor[] = [
   },
   {
     id: "cloudflare",
-    zh: "Cloudflare",
     en: "Cloudflare",
     suffixes: ["cloudflare.com", "cloudflarestorage.com", "pages.dev", "workers.dev", "cloudflareinsights.com"],
   },
   {
     id: "github",
-    zh: "GitHub",
     en: "GitHub",
     suffixes: ["github.com", "githubusercontent.com", "githubassets.com", "github.io", "ghcr.io"],
   },
   {
     id: "telegram",
-    zh: "Telegram",
     en: "Telegram",
     suffixes: ["telegram.org", "t.me", "telesco.pe"],
   },
   {
     id: "openai",
-    zh: "OpenAI",
     en: "OpenAI",
     suffixes: ["openai.com", "oaistatic.com", "oaiusercontent.com", "chatgpt.com"],
   },
   {
     id: "anthropic",
-    zh: "Anthropic",
     en: "Anthropic",
     suffixes: ["anthropic.com", "claude.ai"],
   },
   {
     id: "amazon",
-    zh: "亚马逊",
     en: "Amazon",
     suffixes: ["amazon.com", "amazonaws.com", "cloudfront.net", "awsstatic.com", "primevideo.com"],
   },
   {
     id: "meta",
-    zh: "Meta",
     en: "Meta",
     suffixes: ["facebook.com", "fbcdn.net", "instagram.com", "whatsapp.com", "whatsapp.net", "meta.com", "threads.net"],
   },
   {
     id: "x",
-    zh: "X (推特)",
     en: "X (Twitter)",
     suffixes: ["twitter.com", "x.com", "twimg.com", "t.co"],
   },
   {
     id: "netflix",
-    zh: "网飞",
     en: "Netflix",
     suffixes: ["netflix.com", "nflxvideo.net", "nflximg.net", "nflxso.net"],
   },
   {
     id: "steam",
-    zh: "Steam",
     en: "Steam",
     suffixes: ["steampowered.com", "steamcommunity.com", "steamstatic.com", "steamcontent.com", "steamserver.net"],
   },
   {
     id: "reddit",
-    zh: "Reddit",
     en: "Reddit",
     suffixes: ["reddit.com", "redditstatic.com", "redd.it", "redditmedia.com"],
   },
   {
     id: "wikipedia",
-    zh: "维基百科",
     en: "Wikipedia",
     suffixes: ["wikipedia.org", "wikimedia.org"],
   },
   {
     id: "tencent",
-    zh: "腾讯",
     en: "Tencent",
     suffixes: ["qq.com", "tencent.com", "gtimg.com", "qpic.cn", "qcloud.com", "myqcloud.com", "wechat.com"],
   },
   {
     id: "alibaba",
-    zh: "阿里巴巴",
     en: "Alibaba",
     suffixes: [
       "taobao.com", "tmall.com", "alibaba.com", "aliyun.com", "aliyuncs.com",
@@ -142,19 +124,16 @@ export const vendors: Vendor[] = [
   },
   {
     id: "netease",
-    zh: "网易",
     en: "NetEase",
     suffixes: ["163.com", "126.com", "126.net", "netease.com", "netease.im", "neteasegames.com", "youdao.com"],
   },
   {
     id: "baidu",
-    zh: "百度",
     en: "Baidu",
     suffixes: ["baidu.com", "bdstatic.com", "bdimg.com", "bcebos.com", "baidubce.com"],
   },
   {
     id: "bytedance",
-    zh: "字节跳动",
     en: "ByteDance",
     suffixes: [
       "bytedance.com", "douyin.com", "douyinstatic.com", "douyinpic.com",
@@ -164,55 +143,46 @@ export const vendors: Vendor[] = [
   },
   {
     id: "xiaomi",
-    zh: "小米",
     en: "Xiaomi",
     suffixes: ["mi.com", "xiaomi.com", "miui.com", "xiaomi.net"],
   },
   {
     id: "huawei",
-    zh: "华为",
     en: "Huawei",
     suffixes: ["huawei.com", "huaweicloud.com", "hicloud.com", "vmall.com"],
   },
   {
     id: "jd",
-    zh: "京东",
     en: "JD",
     suffixes: ["jd.com", "360buyimg.com", "jdcloud.com", "jcloud.com"],
   },
   {
     id: "bilibili",
-    zh: "哔哩哔哩",
     en: "Bilibili",
     suffixes: ["bilibili.com", "bilibili.tv", "biliapi.com", "biliapi.net", "hdslb.com", "bilivideo.com", "acg.tv"],
   },
   {
     id: "meituan",
-    zh: "美团",
     en: "Meituan",
     suffixes: ["meituan.com", "meituan.net", "dianping.com"],
   },
   {
     id: "kuaishou",
-    zh: "快手",
     en: "Kuaishou",
     suffixes: ["kuaishou.com", "gifshow.com", "yximgs.com"],
   },
   {
     id: "sina",
-    zh: "新浪微博",
     en: "Sina Weibo",
     suffixes: ["sina.com.cn", "sina.cn", "weibo.com", "weibo.cn", "sinaimg.cn", "sinajs.cn"],
   },
   {
     id: "qihoo",
-    zh: "360",
     en: "Qihoo 360",
     suffixes: ["360.cn", "360.com", "so.com", "qihoo.com", "qhimg.com", "qhres.com", "qhres2.com"],
   },
   {
     id: "zhihu",
-    zh: "知乎",
     en: "Zhihu",
     suffixes: ["zhihu.com", "zhimg.com"],
   },
@@ -236,7 +206,7 @@ export function matchVendor(domain: string): Vendor | undefined {
 
 // The collector keys UDP datagrams and not-yet-named connections by their
 // literal address, so a domain entry whose key parses as an IP carries no
-// vendor; the page groups those under 未识别地址.
+// vendor; the page groups those under the unnamed-address row.
 export function isAddrLiteral(key: string): boolean {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(key) || key.includes(":");
 }

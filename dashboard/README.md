@@ -1,49 +1,56 @@
 # dashboard
 
-中继运行面板。**一个 HTML 文件，无构建、无依赖、无外部请求** —— 没有 CDN、
-没有 Web Font、没有图表库，所以它既能被二进制直接吐出来，也能单独部署。
+The relay operations dashboard. **One HTML file, no build, no dependencies, no
+external requests** — no CDN, no web fonts, no chart library — so it can be
+served straight from the binary or deployed on its own.
 
-![运行面板 · 浅色](screenshot-light.png)
+![Dashboard · light](screenshot-light.png)
 
-深色主题：
+Dark theme:
 
-![运行面板 · 深色](screenshot-dark.png)
+![Dashboard · dark](screenshot-dark.png)
 
-## 三种用法
+## Three ways to use it
 
-1. **跟服务一起用**：`api_dashboard: true`（命令行默认开）时，
-   `http://<api_listen>/` 就是这个页面。
+1. **Alongside the service**: with `api_dashboard: true` (on by default for the
+   CLI), `http://<api_listen>/` is this page.
 
-2. **单独部署**（页面在 A 机、API 在 B 机）：把 `index.html` 拷到任意静态托管上
+2. **Deployed separately** (page on machine A, API on machine B): copy
+   `index.html` to any static host
 
    ```bash
    curl -sL https://raw.githubusercontent.com/esrrhs/yellowsocks/master/dashboard/index.html \
      -o /var/www/yellowsocks/index.html
    ```
 
-   打开后点右上「设置」，填 B 机地址和 token。此时需要 B 机开 `api_origins`
-   允许这个来源跨域。
+   Then open it, click "Settings" in the top right and fill in machine B's address
+   and token. Machine B must allow this origin through `api_origins` for CORS.
 
-3. **本地直接打开**：双击文件，填 API 地址即可（file:// 下同样能填）。
+3. **Opened locally**: double-click the file and fill in the API address (this
+   works under file:// too).
 
-## 让 token 不进页面源码
+## Keeping the token out of the page source
 
-把页面直接指向 B 机、token 存在浏览器里，任何人拿到页面源码 + 浏览器
-localStorage 就能读走。更稳的做法是页面只写相对路径，由 A 机上的 nginx
-反代 `/api/` 到 B 并在服务端注入 token，见根目录 README
-「Deploying the page away from the relay」。
+Pointing the page straight at machine B with the token in the browser means
+anyone who gets the page source plus the browser's localStorage can read it out.
+The sturdier approach is to have the page use relative paths only, with nginx on
+machine A reverse-proxying `/api/` to B and injecting the token server-side; see
+"Deploying the page away from the relay" in the repository root README.
 
-## URL 参数
+## URL parameters
 
 ```
-?server=http://10.0.0.2:9090   # API 地址，留空=同源
-&token=xxx                     # 自动存进 localStorage
-&theme=light|dark|auto         # 主题
+?server=http://10.0.0.2:9090   # API address, empty = same origin
+&token=xxx                     # stored into localStorage automatically
+&theme=light|dark|auto         # theme
 ```
 
-## 交互速查
+## Interaction cheat sheet
 
-- 顶部 `◐` 切浅色/深色，设置里可切「跟随系统」。
-- 流量图：图例可单独关掉上传/下载；`30分/1时/6时/24时` 切时间范围；鼠标悬停有十字线读数。
-- 活跃连接：点表头按协议/路由/时长/上下行排序，右侧输入框按域名或客户端过滤。
-- 设置 → 「导出快照」下载一份完整 JSON；「重置统计」需要管理员 token。
+- `◐` in the header switches light/dark; Settings offers "Follow system".
+- Traffic chart: the legend turns upload/download off individually; `30m/1h/6h/24h`
+  switches the time range; hovering shows crosshair readouts.
+- Active connections: click a header to sort by protocol/route/age/up/down; the
+  input box on the right filters by domain or client.
+- Settings → "Export snapshot" downloads a complete JSON; "Reset statistics" needs
+  the admin token.

@@ -43,25 +43,26 @@ type guiSettings struct {
 	// it is on, switching the system proxy off from Windows is undone within
 	// half a minute.
 	ProxyGuard bool `json:"proxy_guard,omitempty"`
-	// Language is the UI language ("zh" or "en"). The tray reads it too, so
-	// the menu speaks the same language as the window instead of always
-	// Chinese.
+	// Language is the persisted UI language. The catalogue ships English only;
+	// the field stays so an older settings file normalises cleanly and the tray
+	// still reads the same value as the window.
 	Language     string `json:"language,omitempty"`
 	AppliedPorts string `json:"sysproxy_applied_ports,omitempty"`
 }
 
 // defaultConfig is written on first launch. It uses the same format as the
 // CLI config file, so the two can be exchanged freely.
-const defaultConfig = `# YellowSocks 配置(与 CLI 的 config.yaml 格式完全相同)
-# 修改后点击设置页的"保存",再启动引擎即可生效。
+const defaultConfig = `# YellowSocks configuration (same format as the CLI config.yaml)
+# After editing, click Save on the Settings page and start the engine.
 
-# 上游 SPP 服务器
+# Upstream SPP server
 spp_server: "your_spp_server:8888"
 spp_proto: "tcp"
 spp_key: "123456"
 
-# 本地监听
-# 注意: 引擎总是启动 DNS 服务,macOS 上 53 端口需要管理员,默认用 1053
+# Local listeners
+# Note: the engine always starts the DNS service; port 53 needs administrator
+# rights on macOS, so 1053 is the default.
 dns_listen: "127.0.0.1:1053"
 socks5_listen: "127.0.0.1:10808"
 http_listen: "127.0.0.1:8080"
@@ -132,7 +133,7 @@ type App struct {
 	tunRetries   int
 	proxyMode    string // "rule" | "global" | "direct", persisted in settings.json
 	proxyGuard   bool   // keep the OS proxy registration ours, persisted too
-	language     string // UI language ("zh" | "en"), shared by window and tray
+	language     string // UI language, shared by window and tray (English only)
 	appliedPorts string // ports registered with the OS, for stale cleanup
 
 	// tunApplyMu serializes bring-up and teardown of the adapter. Two paths
@@ -180,7 +181,7 @@ type App struct {
 	// uiHeartbeat is the unix-nano stamp of the last Ping from the window
 	// content; the self-check reads it to notice a wedged WebView.
 	uiHeartbeat atomic.Int64
-	lastProbe atomic.Pointer[ProbeReport]
+	lastProbe   atomic.Pointer[ProbeReport]
 
 	// Closed once Shutdown has torn TUN and the engine down. The TUN handover
 	// waits on it before quitting, so the elevated successor never starts
@@ -247,7 +248,7 @@ func (a *App) Startup(ctx context.Context) {
 	// binary may have been moved since it was registered). Off the startup
 	// path: repairing the logon task costs a PowerShell launch, and nothing
 	// waits for it. The probe right after it primes the cache the window
-	// reads, so the "开机启动" chip is lit on the first paint.
+	// reads, so the launch-at-login chip is lit on the first paint.
 	go func() {
 		syncLaunchAtLogin(st)
 		a.refreshLaunchAtLogin()
@@ -492,18 +493,16 @@ func (a *App) GetProxyGuard() bool {
 
 // GetLanguage returns the UI language the tray renders in, or "" when it has
 // never been chosen (fresh install, or a settings file from before language
-// support). The window owns the switcher: it reads this back on startup so the
-// two surfaces cannot disagree, and answers "" with its own choice.
+// support). The catalogue ships English only, so any value normalises to "en";
+// this stays so the window can still read what the tray will use.
 func (a *App) GetLanguage() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.language
 }
 
-// SetLanguage records the UI language and persists it. Nothing is emitted: the
-// window is the one switching, and the tray re-reads the value on its next
-// one-second refresh, which is how its menu follows along without the menu
-// being rebuilt.
+// SetLanguage records the UI language and persists it. The catalogue ships
+// English only, so anything else normalises to "en".
 func (a *App) SetLanguage(lang string) error {
 	a.mu.Lock()
 	a.language = normalizeLang(lang)
@@ -993,7 +992,7 @@ func (a *App) refreshLaunchAtLogin() {
 
 // SetLaunchAtLogin registers or removes the launch-at-login entry. On Windows
 // it is a per-user Run-key entry that starts the app hidden in the tray;
-// together with 自动连接 and 系统代理 this gives the full boot-time transparent
+// together with auto-connect and the system proxy this gives the full boot-time transparent
 // proxy. The intent is persisted so a moved exe can be re-registered.
 func (a *App) SetLaunchAtLogin(on bool) error {
 	// Registered/removed first: if the OS refuses, the intent must not claim
