@@ -118,8 +118,8 @@ doh_url: "https://223.5.5.5/dns-query"
 # 分流：域名与网段直连，其余走 SPP
 # geoip_file: "GeoLite2-Country.mmdb"
 # skip_country: "CN"             # 跳过分流直连的国家 ISO 代码，支持逗号分隔多个（如 CN,HK），或 none 禁用，默认 CN
-# china_domains: "accelerated-domains.china.conf"
-# gfw_domains: "gfw.txt"
+# china_domains: "direct-domains.txt"   # user-supplied direct domain list
+# gfw_domains: "proxy-domains.txt"     # user-supplied proxy domain list
 # direct_domains:
 #   - "local"
 #   - "internal.corp"

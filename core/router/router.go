@@ -175,7 +175,7 @@ type Options struct {
 	DirectCIDRs      []string // custom direct CIDR subnets
 	DisableBuiltin   bool     // skip built-in direct domains; caller supplies Rules
 	GeoIPFile        string   // GeoLite2 mmdb file path
-	ChinaDomainFiles []string // custom direct domain files (e.g. accelerated-domains.china.conf)
+	ChinaDomainFiles []string // user-supplied direct domain files
 	GFWDomainFiles   []string // custom proxy domain files
 	SkipCountry      string   // skip country ISO code(s), comma-separated (default "CN", "none" disables)
 }

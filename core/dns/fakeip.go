@@ -38,7 +38,7 @@ const fakeIPTTL = 600
 //   - proxied domains receive a fake address from the pool, so when the
 //     client connects to it the engine recovers the original domain and
 //     forwards that name to the upstream SOCKS5, which resolves it remotely
-//     — bypassing both GFW DNS pollution and real-IP blocking.
+//     — avoiding DNS pollution and direct-IP interference.
 //
 // fakeIPRange may be empty to use DefaultFakeIPRange. Safe to call repeatedly
 // and without restarting the engine.

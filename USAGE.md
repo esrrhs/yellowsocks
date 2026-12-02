@@ -93,8 +93,8 @@ priority levels and automatic failover), see `config.example.yaml`.
 | `-dot` | DoT listen address | empty, disabled |
 | `-tls-cert` | DoT certificate PEM | empty |
 | `-tls-key` | DoT private key PEM | empty |
-| `-china-domains` | Domestic domain list | none |
-| `-gfw-domains` | Proxied domain list | none |
+| `-direct-domains` | User-supplied direct domain list (alias: `-china-domains`) | none |
+| `-proxy-domains` | User-supplied proxy domain list (alias: `-gfw-domains`) | none |
 | `-geoip` | `GeoLite2-Country.mmdb` | none |
 | `-skip-country` | Skip country ISO code(s) for direct routing bypass, comma-separated (e.g. `CN`, `CN,HK`, or `none`) | `CN` |
 | `-loglevel` | `debug`, `info`, `warn`, `error` | `info` |

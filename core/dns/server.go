@@ -597,7 +597,7 @@ func (s *Server) resolve(r *dns.Msg, viaTCP bool) (*dns.Msg, error) {
 		case s.fakeIPEnabled.Load() && q.Qtype == dns.TypeA:
 			// Proxied domains get a fake address: the upstream resolves the
 			// real IP remotely when the engine forwards the domain name, which
-			// bypasses GFW DNS pollution and real-IP blocking. No upstream
+			// avoids DNS pollution and direct-IP interference. No upstream
 			// lookup is performed here.
 			upstream = "fakeip"
 			resp = s.fakeIPReply(r, qName)
