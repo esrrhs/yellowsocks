@@ -45,3 +45,10 @@ coverage.txt
 
 # Runtime stats snapshot
 /stats.json
+
+# Local split-routing overlay (personal builds only, never shipped).
+# Build with -tags split to restore rule-based routing; these files are not
+# part of the public master and must never be committed.
+guiapp/app_split.go
+go.work
+go.work.sum
