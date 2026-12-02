@@ -1418,6 +1418,7 @@ func (a *App) loadEngineConfig() (core.EngineConfig, error) {
 	// lookups; they can change between engine restarts.
 	a.processResolver.UpdateListenPorts([]string{merged.Socks5Listen, merged.HTTPListen})
 	merged.ProcessResolver = a.processResolver
+	applyRoutePolicyOverride(&merged)
 	return merged, nil
 }
 
