@@ -1,6 +1,5 @@
 # YellowSocks for Windows — Feature Guide
 
-**English** | [简体中文](WINDOWS.zh-CN.md)
 
 The Windows client is the same YellowSocks engine behind a desktop UI, a system
 tray icon and an optional TUN capture driver. `config.yaml` has exactly the

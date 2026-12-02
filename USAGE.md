@@ -1,6 +1,5 @@
 # Usage
 
-**English** | [简体中文](USAGE.zh-CN.md)
 
 Both clients run the same engine: the CLI exposes it directly on Linux, the
 Windows app adds a desktop UI, system proxy and TUN capture. The config file,

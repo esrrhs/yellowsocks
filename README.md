@@ -1,6 +1,9 @@
 # yellowsocks
 
-**English** | [简体中文](README.zh-CN.md)
+> **Disclaimer.** This project is intended only for network protocol research, weak-network connectivity testing, and diagnostics in environments you are authorized to operate. Do not use it in any way that violates local laws or regulations, bypasses billing systems, or accesses networks without authorization. The authors accept no liability for misuse.
+>
+> **No bundled nodes or third-party rule sets.** yellowsocks ships with no proxy nodes, no subscription import, and no bundled GeoIP database. Any external rule list, GeoIP database, or third-party component you choose to load is a *Third-party project, not audited or maintained by this repo*.
+
 
 [<img src="https://img.shields.io/github/license/esrrhs/yellowsocks">](https://github.com/esrrhs/yellowsocks)
 [<img src="https://img.shields.io/github/languages/top/esrrhs/yellowsocks">](https://github.com/esrrhs/yellowsocks)
