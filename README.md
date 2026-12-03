@@ -21,8 +21,6 @@ apps and a Linux CLI over the same engine.
 
 ## Windows GUI
 
-![YellowSocks on Windows](windows/screenshot-home.png)
-
 - **One window for everything**: live connections, upload and download rates
   with dials showing how close each sits to its all-time peak, and a 30-minute
   chart split domestic/foreign.
@@ -39,8 +37,6 @@ apps and a Linux CLI over the same engine.
   folder; settings, logs and statistics stay beside them.
 
 ## macOS GUI
-
-![YellowSocks on macOS](macos/screenshot-home.png)
 
 - **Menu-bar app**: no Dock icon, and closing the window only hides it; click
   the status item to bring the window back.
