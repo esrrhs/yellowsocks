@@ -102,6 +102,14 @@ export function ResetLifetimeStats() {
   return window['go']['guiapp']['App']['ResetLifetimeStats']();
 }
 
+export function RouteMode() {
+  return window['go']['guiapp']['App']['RouteMode']();
+}
+
+export function RouteModes() {
+  return window['go']['guiapp']['App']['RouteModes']();
+}
+
 export function SaveConfig(arg1) {
   return window['go']['guiapp']['App']['SaveConfig'](arg1);
 }
@@ -120,6 +128,10 @@ export function SetLaunchAtLogin(arg1) {
 
 export function SetProxyGuard(arg1) {
   return window['go']['guiapp']['App']['SetProxyGuard'](arg1);
+}
+
+export function SetRouteMode(arg1) {
+  return window['go']['guiapp']['App']['SetRouteMode'](arg1);
 }
 
 export function SetStartHidden(arg1) {

@@ -55,6 +55,10 @@ export function Ping():Promise<void>;
 
 export function ResetLifetimeStats():Promise<void>;
 
+export function RouteMode():Promise<string>;
+
+export function RouteModes():Promise<Array<string>>;
+
 export function SaveConfig(arg1:string):Promise<void>;
 
 export function SetAutoStartCore(arg1:boolean):Promise<void>;
@@ -64,6 +68,8 @@ export function SetLanguage(arg1:string):Promise<void>;
 export function SetLaunchAtLogin(arg1:boolean):Promise<void>;
 
 export function SetProxyGuard(arg1:boolean):Promise<void>;
+
+export function SetRouteMode(arg1:string):Promise<void>;
 
 export function SetStartHidden(arg1:boolean):Promise<void>;
 

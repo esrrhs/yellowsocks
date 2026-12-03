@@ -74,10 +74,6 @@ export function GetProxyGuard() {
   return window['go']['guiapp']['App']['GetProxyGuard']();
 }
 
-export function GetProxyMode() {
-  return window['go']['guiapp']['App']['GetProxyMode']();
-}
-
 export function GetSeries(arg1) {
   return window['go']['guiapp']['App']['GetSeries'](arg1);
 }
@@ -98,8 +94,20 @@ export function GetVersion() {
   return window['go']['guiapp']['App']['GetVersion']();
 }
 
+export function Ping() {
+  return window['go']['guiapp']['App']['Ping']();
+}
+
 export function ResetLifetimeStats() {
   return window['go']['guiapp']['App']['ResetLifetimeStats']();
+}
+
+export function RouteMode() {
+  return window['go']['guiapp']['App']['RouteMode']();
+}
+
+export function RouteModes() {
+  return window['go']['guiapp']['App']['RouteModes']();
 }
 
 export function SaveConfig(arg1) {
@@ -122,8 +130,8 @@ export function SetProxyGuard(arg1) {
   return window['go']['guiapp']['App']['SetProxyGuard'](arg1);
 }
 
-export function SetProxyMode(arg1) {
-  return window['go']['guiapp']['App']['SetProxyMode'](arg1);
+export function SetRouteMode(arg1) {
+  return window['go']['guiapp']['App']['SetRouteMode'](arg1);
 }
 
 export function SetStartHidden(arg1) {

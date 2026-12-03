@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"errors"
+
 	"github.com/esrrhs/yellowsocks/core"
 	"github.com/esrrhs/yellowsocks/core/route"
 )
@@ -20,4 +22,52 @@ func applyRoutePolicyOverride(cfg *core.EngineConfig) {
 	if routePolicyOverride != nil {
 		cfg.RoutePolicy = routePolicyOverride
 	}
+}
+
+// RouteModes reports the routing modes the active policy supports. A policy
+// without modes (the built-in default, and therefore every stock build) gets
+// nil, which is how the window and the tray know to hide the selector.
+func (a *App) RouteModes() []string {
+	if eng := a.routeEngine(); eng != nil {
+		return eng.RouteModes()
+	}
+	if _, ok := routePolicyOverride.(route.ModeSwitcher); ok {
+		return route.Modes
+	}
+	return nil
+}
+
+// RouteMode reports the active routing mode, or "" when there is none.
+func (a *App) RouteMode() string {
+	if eng := a.routeEngine(); eng != nil {
+		return eng.RouteMode()
+	}
+	if switcher, ok := routePolicyOverride.(route.ModeSwitcher); ok {
+		return switcher.RouteMode()
+	}
+	return ""
+}
+
+// SetRouteMode switches rule/global/direct on the running engine. Before the
+// engine starts it falls back to the build-time override, so a click made
+// while it is down still lands on the policy that will be used next.
+func (a *App) SetRouteMode(mode string) error {
+	if eng := a.routeEngine(); eng != nil {
+		return eng.SetRouteMode(mode)
+	}
+	if switcher, ok := routePolicyOverride.(route.ModeSwitcher); ok {
+		return switcher.SetRouteMode(mode)
+	}
+	return errors.New("routing modes are not available in this build")
+}
+
+// routeEngine returns the running engine, or nil. The App lock is taken here
+// so callers outside the GUI (tray, status) never read a stale pointer.
+func (a *App) routeEngine() *core.Engine {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.running {
+		return nil
+	}
+	return a.engine
 }

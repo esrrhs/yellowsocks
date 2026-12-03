@@ -16,6 +16,7 @@ export namespace guiapp {
 	    proxy_guard: boolean;
 	    tun_retrying: boolean;
 	    tun_pending: boolean;
+	    route_mode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new EngineStatus(source);
@@ -38,6 +39,7 @@ export namespace guiapp {
 	        this.proxy_guard = source["proxy_guard"];
 	        this.tun_retrying = source["tun_retrying"];
 	        this.tun_pending = source["tun_pending"];
+	        this.route_mode = source["route_mode"];
 	    }
 	}
 	export class ProbeItem {

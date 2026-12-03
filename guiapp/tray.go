@@ -79,6 +79,13 @@ func trayStart(a *App, stop chan struct{}) {
 		m.stop.Disable()
 		m.sysProxy = systray.AddMenuItem(tr(lang, "tray.systemProxyOff", nil), "Toggle the OS-wide system proxy")
 		m.tun = systray.AddMenuItem(tr(lang, "tray.tunOff", nil), "Toggle TUN mode (needs administrator)")
+		// Routing mode: one item that names the active mode with the three
+		// choices nested under it, the same shape as every tray proxy client.
+		// Hidden entirely when the policy in use has no modes (a stock build).
+		m.mode = systray.AddMenuItem(tr(lang, "mode.label", nil), "Routing mode")
+		m.modeRule = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeRule", nil), "Route by the rule sets", true)
+		m.modeGlobal = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeGlobal", nil), "Proxy everything", false)
+		m.modeDirect = m.mode.AddSubMenuItemCheckbox(tr(lang, "tray.modeDirect", nil), "Connect directly", false)
 
 		systray.AddSeparator()
 		m.quit = systray.AddMenuItem(tr(lang, "tray.quit", nil), "Quit YellowSocks")
@@ -122,6 +129,17 @@ func trayStart(a *App, stop chan struct{}) {
 				refreshTray(a, m)
 			}()
 		})
+		modeClick := func(mode string) func() {
+			return func() {
+				go func() {
+					_ = a.SetRouteMode(mode)
+					refreshTray(a, m)
+				}()
+			}
+		}
+		m.modeRule.Click(modeClick("rule"))
+		m.modeGlobal.Click(modeClick("global"))
+		m.modeDirect.Click(modeClick("direct"))
 		m.quit.Click(func() {
 			// Quit tears the engine down, which with TUN up can take seconds;
 			// the tray loop must not wait for that to unwind.
@@ -151,14 +169,18 @@ func trayStart(a *App, stop chan struct{}) {
 // ten-argument list: the refresh runs from the ticker and from every click
 // handler, and a new item is easy to forget in half of those call sites.
 type trayMenu struct {
-	status   *systray.MenuItem
-	conns    *systray.MenuItem
-	show     *systray.MenuItem
-	start    *systray.MenuItem
-	stop     *systray.MenuItem
-	sysProxy *systray.MenuItem
-	tun      *systray.MenuItem
-	quit     *systray.MenuItem
+	status     *systray.MenuItem
+	conns      *systray.MenuItem
+	show       *systray.MenuItem
+	start      *systray.MenuItem
+	stop       *systray.MenuItem
+	sysProxy   *systray.MenuItem
+	tun        *systray.MenuItem
+	mode       *systray.MenuItem
+	modeRule   *systray.MenuItem
+	modeGlobal *systray.MenuItem
+	modeDirect *systray.MenuItem
+	quit       *systray.MenuItem
 
 	// mu serialises refreshTray: the ticker and one goroutine per click all
 	// call it, and the systray library's menu updates are neither safe to
@@ -171,6 +193,7 @@ type trayMenu struct {
 	titles  map[*systray.MenuItem]string
 	checked map[*systray.MenuItem]bool
 	enabled map[*systray.MenuItem]bool
+	hidden  map[*systray.MenuItem]bool
 	tooltip string
 	// tooltipSet distinguishes "never applied" from "applied the empty string".
 	tooltipSet bool
@@ -181,6 +204,7 @@ func newTrayMenu() *trayMenu {
 		titles:  make(map[*systray.MenuItem]string),
 		checked: make(map[*systray.MenuItem]bool),
 		enabled: make(map[*systray.MenuItem]bool),
+		hidden:  make(map[*systray.MenuItem]bool),
 	}
 }
 
@@ -217,6 +241,18 @@ func (m *trayMenu) setEnabled(item *systray.MenuItem, on bool) {
 		item.Disable()
 	}
 	m.enabled[item] = on
+}
+
+func (m *trayMenu) setHidden(item *systray.MenuItem, hidden bool) {
+	if prev, ok := m.hidden[item]; ok && prev == hidden {
+		return
+	}
+	if hidden {
+		item.Hide()
+	} else {
+		item.Show()
+	}
+	m.hidden[item] = hidden
 }
 
 func (m *trayMenu) setTooltip(text string) {
@@ -302,6 +338,35 @@ func refreshTray(a *App, m *trayMenu) {
 		m.setTitle(m.tun, text("tray.tunFailed", nil))
 	default:
 		m.setTitle(m.tun, text("tray.tunOff", nil))
+	}
+
+	// Routing mode. A policy without modes -- the built-in default, and
+	// therefore every stock build -- hides the item instead of offering dead
+	// switches; the overlay build shows it and a click switches live.
+	modes := a.RouteModes()
+	m.setHidden(m.mode, len(modes) == 0)
+	if len(modes) > 0 {
+		cur := a.RouteMode()
+		m.setEnabled(m.mode, st.Running)
+		m.setTitle(m.mode, text("tray.mode", map[string]string{"mode": trayModeLabel(lang, cur)}))
+		m.setTitle(m.modeRule, text("tray.modeRule", nil))
+		m.setTitle(m.modeGlobal, text("tray.modeGlobal", nil))
+		m.setTitle(m.modeDirect, text("tray.modeDirect", nil))
+		m.setChecked(m.modeRule, cur == "rule")
+		m.setChecked(m.modeGlobal, cur == "global")
+		m.setChecked(m.modeDirect, cur == "direct")
+	}
+}
+
+// trayModeLabel maps a routing mode to its menu label.
+func trayModeLabel(lang, mode string) string {
+	switch mode {
+	case "global":
+		return tr(lang, "tray.modeGlobal", nil)
+	case "direct":
+		return tr(lang, "tray.modeDirect", nil)
+	default:
+		return tr(lang, "tray.modeRule", nil)
 	}
 }
 

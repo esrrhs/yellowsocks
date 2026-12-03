@@ -4,8 +4,9 @@
 // This is the entire routing surface YellowSocks ships. Destinations that a
 // remote node cannot reach anyway — private, loopback, link-local, CGNAT,
 // multicast and reserved ranges — go direct; everything else goes through the
-// upstream. There are no domain tables, CIDR allow-lists, GeoIP lookups or
-// rule/global/direct modes in this project.
+// upstream. There are no domain tables, CIDR allow-lists or GeoIP lookups in
+// this project; a policy that carries them may also implement ModeSwitcher to
+// expose rule/global/direct at runtime.
 //
 // A host that wants rule-based splitting can implement Policy itself and hand
 // it to the engine; github.com/esrrhs/split-routing is the extracted
@@ -14,12 +15,61 @@ package route
 
 import (
 	"net"
+	"sync/atomic"
 )
 
 // Policy maps one destination to direct or proxied. ip is nil when only the
 // host name is known.
 type Policy interface {
 	Direct(host string, ip net.IP) bool // true = dial directly
+}
+
+// ModeSwitcher is implemented by policies that can change their behaviour at
+// runtime, the way every Clash-family client exposes rule/global/direct. A
+// policy that does not implement it simply has no mode to switch; the GUI and
+// the tray then show no selector instead of a dead one.
+type ModeSwitcher interface {
+	SetRouteMode(mode string) error // "rule", "global" or "direct"
+	RouteMode() string
+}
+
+// Modes lists the values SetRouteMode accepts, in the order a UI shows them.
+var Modes = []string{"rule", "global", "direct"}
+
+// Holder is a Policy whose target can be replaced while traffic flows. The
+// servers take one Holder when they start and keep it for their whole
+// lifetime, so swapping the policy behind it never restarts a listener.
+type Holder struct {
+	policy atomic.Pointer[Policy]
+}
+
+// NewHolder wraps p. A nil p means the built-in default policy.
+func NewHolder(p Policy) *Holder {
+	h := &Holder{}
+	h.Store(p)
+	return h
+}
+
+// Store publishes p. A nil p installs the built-in default rather than
+// leaving the holder empty.
+func (h *Holder) Store(p Policy) {
+	if p == nil {
+		p = NewDefault()
+	}
+	h.policy.Store(&p)
+}
+
+// Load returns the currently published policy.
+func (h *Holder) Load() Policy {
+	if p := h.policy.Load(); p != nil {
+		return *p
+	}
+	return Fallback
+}
+
+// Direct implements Policy by delegating to the current target.
+func (h *Holder) Direct(host string, ip net.IP) bool {
+	return h.Load().Direct(host, ip)
 }
 
 // reservedCIDRs are the RFC private, loopback, link-local, CGNAT, multicast

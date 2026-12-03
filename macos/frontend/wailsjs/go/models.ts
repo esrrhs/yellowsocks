@@ -10,13 +10,13 @@ export namespace guiapp {
 	    dns: string;
 	    spp_server: string;
 	    spp_proto: string;
-	    proxy_mode: string;
 	    error: string;
 	    auto_start_core: boolean;
 	    launch_at_login: boolean;
 	    proxy_guard: boolean;
 	    tun_retrying: boolean;
 	    tun_pending: boolean;
+	    route_mode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new EngineStatus(source);
@@ -33,13 +33,13 @@ export namespace guiapp {
 	        this.dns = source["dns"];
 	        this.spp_server = source["spp_server"];
 	        this.spp_proto = source["spp_proto"];
-	        this.proxy_mode = source["proxy_mode"];
 	        this.error = source["error"];
 	        this.auto_start_core = source["auto_start_core"];
 	        this.launch_at_login = source["launch_at_login"];
 	        this.proxy_guard = source["proxy_guard"];
 	        this.tun_retrying = source["tun_retrying"];
 	        this.tun_pending = source["tun_pending"];
+	        this.route_mode = source["route_mode"];
 	    }
 	}
 	export class ProbeItem {

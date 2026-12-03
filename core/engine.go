@@ -18,11 +18,11 @@ import (
 
 // EngineConfig is the Linux proxy engine configuration.
 type EngineConfig struct {
-	SPPServer string // remote SPP server ip:port (single node); also the SOCKS5 upstream address when SPPProto is "socks5"
-	SPPProto  string // tcp, udp, kcp, quic, rudp, rdns, pingtunnel, socks5
-	SPPKey    string
-	SPPEncrypt       string
-	SPPCompress      int
+	SPPServer   string // remote SPP server ip:port (single node); also the SOCKS5 upstream address when SPPProto is "socks5"
+	SPPProto    string // tcp, udp, kcp, quic, rudp, rdns, pingtunnel, socks5
+	SPPKey      string
+	SPPEncrypt  string
+	SPPCompress int
 	// SPPUsername/SPPPassword authenticate against the upstream when
 	// SPPProto is "socks5"; ignored for the other protocols.
 	SPPUsername      string
@@ -98,8 +98,12 @@ type EngineConfig struct {
 
 // Engine runs DNS, DoT, DoH, SOCKS5 and HTTP proxy, with SPP as the upstream.
 type Engine struct {
-	cfg          EngineConfig
-	policy       route.Policy
+	cfg    EngineConfig
+	policy route.Policy
+	// policyHolder is the seam the services are wired to. Swapping the policy
+	// behind it (SetRoutePolicy, or a mode change on a ModeSwitcher) reaches
+	// every listener without a restart.
+	policyHolder *route.Holder
 	dnsServer    *appdns.Server
 	socks5Server *proxy.Socks5Server
 	httpServer   *proxy.HTTPServer
@@ -146,6 +150,9 @@ func (e *Engine) Start() error {
 	if e.policy == nil {
 		e.policy = route.NewDefault()
 	}
+	// The services get the holder, not the policy: a swap or a mode change
+	// then takes effect on the next decision instead of needing a restart.
+	e.policyHolder = route.NewHolder(e.policy)
 
 	// A SOCKS5 upstream (spp_proto: "socks5") bypasses the SPP manager
 	// entirely: proxied traffic is forwarded to a plain RFC 1928 SOCKS5
@@ -238,7 +245,7 @@ func (e *Engine) Start() error {
 		DirectDNS:     e.cfg.DirectDNS,
 		DirectHosts:   directHosts,
 		Socks5Addr:    e.upstream.Socks5Addr(),
-		Policy:        e.policy,
+		Policy:        e.policyHolder,
 		EnableIPv6:    e.cfg.EnableIPv6,
 		Stats:         e.collector,
 	})
@@ -261,16 +268,16 @@ func (e *Engine) Start() error {
 	if e.cfg.Socks5Listen != "" {
 		loggo.Info("[Engine] Starting SOCKS5 on %s...", e.cfg.Socks5Listen)
 		s5 := proxy.NewSocks5Server(proxy.Socks5Config{
-			ListenAddr: e.cfg.Socks5Listen,
-			Username:   e.cfg.ProxyUsername,
-			Password:   e.cfg.ProxyPassword,
-			Policy:     e.policy,
-			DNS:        e.dnsServer,
-			Upstream:   e.upstream,
-			Stats:      e.collector,
+			ListenAddr:      e.cfg.Socks5Listen,
+			Username:        e.cfg.ProxyUsername,
+			Password:        e.cfg.ProxyPassword,
+			Policy:          e.policyHolder,
+			DNS:             e.dnsServer,
+			Upstream:        e.upstream,
+			Stats:           e.collector,
 			ActiveNode:      e.activeNodeName,
-		ProcessResolver: e.cfg.ProcessResolver,
-			EnableIPv6: e.cfg.EnableIPv6,
+			ProcessResolver: e.cfg.ProcessResolver,
+			EnableIPv6:      e.cfg.EnableIPv6,
 		})
 		if err := s5.Start(); err != nil {
 			e.cleanupServices()
@@ -282,15 +289,15 @@ func (e *Engine) Start() error {
 	if e.cfg.HTTPListen != "" {
 		loggo.Info("[Engine] Starting HTTP proxy on %s...", e.cfg.HTTPListen)
 		hSrv := proxy.NewHTTPServer(proxy.HTTPConfig{
-			ListenAddr: e.cfg.HTTPListen,
-			Username:   e.cfg.ProxyUsername,
-			Password:   e.cfg.ProxyPassword,
-			Policy:     e.policy,
-			DNS:        e.dnsServer,
-			Upstream:   e.upstream,
-			Stats:      e.collector,
-			ActiveNode: e.activeNodeName,
-			EnableIPv6:  e.cfg.EnableIPv6,
+			ListenAddr:      e.cfg.HTTPListen,
+			Username:        e.cfg.ProxyUsername,
+			Password:        e.cfg.ProxyPassword,
+			Policy:          e.policyHolder,
+			DNS:             e.dnsServer,
+			Upstream:        e.upstream,
+			Stats:           e.collector,
+			ActiveNode:      e.activeNodeName,
+			EnableIPv6:      e.cfg.EnableIPv6,
 			ProcessResolver: e.cfg.ProcessResolver,
 		})
 		if err := hSrv.Start(); err != nil {
@@ -352,6 +359,72 @@ func (e *Engine) activeNodeName() string {
 		return ""
 	}
 	return e.sppManager.ActiveNodeName()
+}
+
+// SetRoutePolicy replaces the routing policy of a running engine. Every
+// service holds the policy holder, so the new policy applies to the next
+// destination decided, without restarting a listener or dropping a session.
+func (e *Engine) SetRoutePolicy(policy route.Policy) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.policyHolder == nil {
+		return fmt.Errorf("engine not running")
+	}
+	e.policyHolder.Store(policy)
+	e.policy = e.policyHolder.Load()
+	return nil
+}
+
+// SetRouteMode switches a ModeSwitcher policy (rule/global/direct). It is a
+// no-op error when the active policy has no modes, which is the case for the
+// built-in default policy.
+func (e *Engine) SetRouteMode(mode string) error {
+	e.mu.Lock()
+	holder := e.policyHolder
+	e.mu.Unlock()
+	if holder == nil {
+		return fmt.Errorf("engine not running")
+	}
+	switcher, ok := holder.Load().(route.ModeSwitcher)
+	if !ok {
+		return fmt.Errorf("routing policy has no modes")
+	}
+	return switcher.SetRouteMode(mode)
+}
+
+// RouteMode reports the current mode of a ModeSwitcher policy, or "" when the
+// active policy has none.
+func (e *Engine) RouteMode() string {
+	e.mu.Lock()
+	holder := e.policyHolder
+	e.mu.Unlock()
+	return modeOf(holder)
+}
+
+// RouteModes lists the modes the active policy supports, or nil when it has
+// none. Callers use it to decide whether to show a selector at all.
+func (e *Engine) RouteModes() []string {
+	e.mu.Lock()
+	holder := e.policyHolder
+	e.mu.Unlock()
+	if _, ok := holderPolicy(holder).(route.ModeSwitcher); !ok {
+		return nil
+	}
+	return route.Modes
+}
+
+func holderPolicy(holder *route.Holder) route.Policy {
+	if holder == nil {
+		return nil
+	}
+	return holder.Load()
+}
+
+func modeOf(holder *route.Holder) string {
+	if switcher, ok := holderPolicy(holder).(route.ModeSwitcher); ok {
+		return switcher.RouteMode()
+	}
+	return ""
 }
 
 // historyMinutes converts the configured hours into history buckets.
@@ -453,6 +526,7 @@ func (e *Engine) cleanupServices() {
 	}
 	e.upstream = nil
 	e.policy = nil
+	e.policyHolder = nil
 	if e.collector != nil {
 		e.collector.Close()
 		e.collector = nil

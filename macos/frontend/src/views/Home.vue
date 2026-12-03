@@ -11,9 +11,12 @@ import {
   GetSeries,
   GetSystemProxy,
   GetTunMode,
+  RouteMode,
+  RouteModes,
   SetAutoStartCore,
   SetLaunchAtLogin,
   SetProxyGuard,
+  SetRouteMode,
   SetSystemProxy,
   SetTunMode,
 } from "../../wailsjs/go/guiapp/App";
@@ -32,6 +35,11 @@ const launchAtLogin = ref(false);
 const tunMode = ref(false);
 const probe = ref<guiapp.ProbeReport | null>(null);
 const proxyGuard = ref(false);
+// Empty until the backend reports the modes its active policy supports. The
+// stock policy has none, so the selector simply never renders there; a build
+// with a split-routing overlay gets rule/global/direct.
+const routeModes = ref<string[]>([]);
+const routeMode = ref("");
 
 let timer: number | undefined;
 // The view is kept alive across tab switches, so this listener is installed
@@ -67,13 +75,15 @@ async function refresh() {
 // visible cascade: the status dot, then the proxy chip, then launch-at-login
 // (which shells out to PowerShell and took ~1s on its own), then the traffic.
 async function bootstrap() {
-  const [st, sysProxy, auto, login, tun, guard] = await Promise.all([
+  const [st, sysProxy, auto, login, tun, guard, modes, mode] = await Promise.all([
     EngineStatus().catch(() => null),
     GetSystemProxy().catch(() => null),
     GetAutoStartCore().catch(() => null),
     GetLaunchAtLogin().catch(() => null),
     GetTunMode().catch(() => null),
     GetProxyGuard().catch(() => null),
+    RouteModes().catch(() => [] as string[]),
+    RouteMode().catch(() => ""),
   ]);
   if (st) {
     status.value = new guiapp.EngineStatus(st);
@@ -87,6 +97,8 @@ async function bootstrap() {
   if (login !== null) launchAtLogin.value = login;
   if (tun !== null && !st) tunMode.value = tun;
   if (guard !== null) proxyGuard.value = guard;
+  routeModes.value = modes ?? [];
+  routeMode.value = st?.route_mode || mode || "";
   // The backend probes on its own clock and pushes reports as events; this
   // read only fills the strip with the newest cached report at boot so it
   // is never blank until the first minute boundary.
@@ -146,6 +158,33 @@ async function toggleProxyGuard() {
   try {
     await SetProxyGuard(!proxyGuard.value);
     proxyGuard.value = await GetProxyGuard();
+  } catch (e: any) {
+    actionError.value = errText(e);
+  }
+}
+
+// Routing modes (rule / global / direct) belong to the policy in use: the
+// built-in one has none, so the selector renders only when the backend lists
+// them. Switching is live -- the engine holds the policy by reference, so no
+// listener restarts and no session drops.
+const modeKeys: Record<string, MsgKey> = {
+  rule: "mode.rule",
+  global: "mode.global",
+  direct: "mode.direct",
+};
+
+function modeLabel(mode: string): string {
+  const key = modeKeys[mode];
+  return key ? t(key) : mode;
+}
+
+async function setMode(mode: string) {
+  actionError.value = "";
+  try {
+    await SetRouteMode(mode);
+    // Ask what the backend applied rather than flipping locally, for the same
+    // reason as the system-proxy chip: engine:status may already have landed.
+    routeMode.value = await RouteMode();
   } catch (e: any) {
     actionError.value = errText(e);
   }
@@ -249,6 +288,7 @@ onMounted(async () => {
     autoStart.value = !!st.auto_start_core;
     launchAtLogin.value = !!st.launch_at_login;
     proxyGuard.value = !!st.proxy_guard;
+    if (st.route_mode) routeMode.value = st.route_mode;
     if (!st.running) {
       overview.value = null;
       series.value = [];
@@ -481,6 +521,19 @@ function capRate(v?: number | null): string {
 <template>
   <section class="page">
     <div class="mode-row">
+      <template v-if="routeModes.length">
+        <span class="mode-label">{{ t("mode.label") }}</span>
+        <div class="seg">
+          <button
+            v-for="mode in routeModes"
+            :key="mode"
+            :class="{ active: mode === routeMode }"
+            @click="setMode(mode)"
+          >
+            {{ modeLabel(mode) }}
+          </button>
+        </div>
+      </template>
       <span class="mode-exit" v-if="exitShown">
         <i class="dot on"></i>
         <span>{{ exitText }}</span>

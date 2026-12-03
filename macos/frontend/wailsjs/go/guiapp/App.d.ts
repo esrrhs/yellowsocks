@@ -41,8 +41,6 @@ export function GetProcesses():Promise<Array<stats.ProcessStat>>;
 
 export function GetProxyGuard():Promise<boolean>;
 
-export function GetProxyMode():Promise<string>;
-
 export function GetSeries(arg1:number):Promise<Array<stats.SeriesPoint>>;
 
 export function GetSessions():Promise<Array<stats.SessionView>>;
@@ -53,7 +51,13 @@ export function GetTunMode():Promise<boolean>;
 
 export function GetVersion():Promise<version.Info>;
 
+export function Ping():Promise<void>;
+
 export function ResetLifetimeStats():Promise<void>;
+
+export function RouteMode():Promise<string>;
+
+export function RouteModes():Promise<Array<string>>;
 
 export function SaveConfig(arg1:string):Promise<void>;
 
@@ -65,7 +69,7 @@ export function SetLaunchAtLogin(arg1:boolean):Promise<void>;
 
 export function SetProxyGuard(arg1:boolean):Promise<void>;
 
-export function SetProxyMode(arg1:string):Promise<void>;
+export function SetRouteMode(arg1:string):Promise<void>;
 
 export function SetStartHidden(arg1:boolean):Promise<void>;
 

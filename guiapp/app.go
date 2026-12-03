@@ -92,6 +92,9 @@ type EngineStatus struct {
 	// (the boot bring-up takes several seconds): the chip shows the user's
 	// switch as on instead of flashing off while the adapter builds.
 	TunPending bool `json:"tun_pending"`
+	// RouteMode is the active rule/global/direct mode, empty when the policy
+	// in use has none (the built-in default, and therefore every stock build).
+	RouteMode string `json:"route_mode"`
 }
 
 // App is the structure bound to the Wails frontend. Every exported method
@@ -1441,6 +1444,11 @@ func (a *App) statusLocked() EngineStatus {
 		st.DNS = a.lastCfg.DNSListen
 		st.SPPServer = a.lastCfg.SPPServer
 		st.SPPProto = a.lastCfg.SPPProto
+	}
+	// Read straight off the engine: the App lock is already held here, so the
+	// public RouteMode (which takes it) would deadlock.
+	if a.running && a.engine != nil {
+		st.RouteMode = a.engine.RouteMode()
 	}
 	return st
 }
