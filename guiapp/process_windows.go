@@ -33,9 +33,10 @@ import (
 // and the tunnel state alone would attribute those domain-target system-proxy
 // connections to nobody.
 //
-// Results are cached for a couple of seconds: segmented downloaders open
+// Results are cached for ten seconds: segmented downloaders open
 // dozens of connections to the same edge per second, and each miss costs a
-// full table walk.
+// full table walk. A longer TTL cuts those walks further when TUN is up and
+// the system table holds hundreds of sockets.
 type processResolver struct {
 	mu             sync.Mutex
 	cache          map[string]cachedProcess
@@ -52,7 +53,7 @@ type cachedProcess struct {
 	at   time.Time
 }
 
-const processCacheTTL = 2 * time.Second
+const processCacheTTL = 10 * time.Second
 
 func newProcessResolver(tcpListenPorts []string, tunActive func() bool) *processResolver {
 	ports := map[uint16]bool{}

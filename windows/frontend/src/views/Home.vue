@@ -54,6 +54,7 @@ let offProbe: (() => void) | undefined;
 // fact and, worse, the counters on screen lag the tick that just fired; in
 // parallel the page has all of them by the time the tick ends.
 async function refresh() {
+  if (document.visibilityState !== "visible") return;
   const [ov, pts, life] = await Promise.all([
     GetOverview().catch(() => null),
     GetSeries(1800).catch(() => [] as stats.SeriesPoint[]),
@@ -262,7 +263,7 @@ let booted = false;
 
 function startPolling() {
   if (timer) return;
-  timer = window.setInterval(refresh, 1000);
+  timer = window.setInterval(refresh, 2000);
 }
 
 function stopPolling() {
@@ -307,7 +308,7 @@ onMounted(async () => {
 
 // The view is kept alive across tab switches, so polling has to be paused on
 // the way out (no point sampling a page nobody is looking at) and resumed with
-// an immediate sample on the way in, rather than a one-second-old one.
+// an immediate sample on the way in, rather than a stale one.
 onActivated(() => {
   if (booted) void refresh();
   startPolling();

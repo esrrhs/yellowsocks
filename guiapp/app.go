@@ -571,14 +571,14 @@ const (
 )
 
 const (
-	attributionRetryInterval = 2 * time.Second
+	attributionRetryInterval = 5 * time.Second
 	attributionMaxAge        = 30 * time.Second
 )
 
 // processAttributionLoop re-attempts process attribution for young sessions
 // that were accepted before their connection-table row was ready or while
-// the lookup was ambiguous. FindProcess caches misses for a couple of
-// seconds, so the loop stays cheap even with a burst of new connections.
+// the lookup was ambiguous. FindProcess caches misses for ten seconds, so
+// the loop stays cheap even with a burst of new connections.
 func (a *App) processAttributionLoop() {
 	ticker := time.NewTicker(attributionRetryInterval)
 	defer ticker.Stop()

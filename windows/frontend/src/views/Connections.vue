@@ -44,6 +44,7 @@ function toggleSort(key: SortKey) {
 let timer: number | undefined;
 
 async function refresh() {
+  if (document.visibilityState !== "visible") return;
   // Each binding returns nil when the engine is stopped, which is also what an
   // empty list looks like here, so the tables just go blank.
   try {
@@ -131,7 +132,7 @@ const visible = computed(() => {
       d = (a.age_ms ?? 0) - (b.age_ms ?? 0);
     }
     // Ties (and the idle majority) fall back to connection id: without it the
-    // rows reshuffle on every one-second refresh.
+    // rows reshuffle on every refresh.
     if (d === 0) return (a.id ?? 0) - (b.id ?? 0);
     return d * dir;
   });
@@ -278,13 +279,13 @@ const destOpen = (id: string) => destExpanded.value.has(`${destSide.value}:${id}
 
 // Kept alive across tab switches (see App.vue), so polling pauses while the
 // page is hidden and resumes with a fresh sample the moment it is shown --
-// otherwise the table would come back with a one-second-old (or, after a
+// otherwise the table would come back with a stale (or, after a
 // tray-hidden window, much older) set of rows.
 let booted = false;
 
 function startPolling() {
   if (timer) return;
-  timer = window.setInterval(refresh, 1000);
+  timer = window.setInterval(refresh, 2000);
 }
 
 function stopPolling() {

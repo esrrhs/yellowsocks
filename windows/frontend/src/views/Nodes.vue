@@ -66,6 +66,7 @@ async function refreshTraffic() {
 }
 
 async function refreshStatuses() {
+  if (document.visibilityState !== "visible") return;
   void refreshTraffic();
   try {
     const list = (await GetNodeStatuses()) ?? [];
@@ -89,16 +90,21 @@ const trafficTotals = computed(() => {
 
 function startStatusPolling() {
   if (statusTimer) return;
-  statusTimer = window.setInterval(refreshStatuses, 3000);
+  statusTimer = window.setInterval(refreshStatuses, 5000);
 }
 function stopStatusPolling() {
   if (statusTimer) window.clearInterval(statusTimer);
   statusTimer = undefined;
 }
 
+function onVisibility() {
+  if (document.visibilityState === "visible") void refreshStatuses();
+}
+
 let statusBooted = false;
 
 onMounted(async () => {
+  document.addEventListener("visibilitychange", onVisibility);
   await load();
   statusBooted = true;
   await refreshStatuses();
@@ -111,7 +117,10 @@ onActivated(() => {
 
 onDeactivated(stopStatusPolling);
 
-onUnmounted(stopStatusPolling);
+onUnmounted(() => {
+  stopStatusPolling();
+  document.removeEventListener("visibilitychange", onVisibility);
+});
 
 function statusOf(name: string): sppclient.NodeStatus | undefined {
   return statuses.value[name];

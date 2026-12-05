@@ -57,6 +57,7 @@ function onScroll() {
 }
 
 async function load() {
+  if (document.visibilityState !== "visible") return;
   try {
     lines.value = (await GetLogs(level.value, 500)) ?? [];
   } catch {
@@ -84,13 +85,13 @@ function levelClass(lv: string): string {
 
 // Kept alive across tab switches (see App.vue): the file is re-read while the
 // page is visible and paused while it is not, then read again the moment the
-// page comes back so the tail is current instead of a second (or a tray
-// session) out of date.
+// page comes back so the tail is current instead of a couple of seconds out
+// of date.
 let booted = false;
 
 function startPolling() {
   if (timer) return;
-  timer = window.setInterval(load, 1000);
+  timer = window.setInterval(load, 2000);
 }
 
 function stopPolling() {

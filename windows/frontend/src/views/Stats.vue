@@ -40,6 +40,7 @@ function avgBps(up: boolean): string {
 }
 
 async function refresh() {
+  if (document.visibilityState !== "visible") return;
   const [life, doms, procs] = await Promise.all([
     GetLifetimeStats().catch(() => null),
     GetLifetimeDomains(3000).catch(() => [] as stats.DomainStat[]),
@@ -153,16 +154,21 @@ const isOpen = (side: string, id: string) => expanded.value.has(`${side}:${id}`)
 // and every read re-sorts a table of up to a few thousand entries.
 function startPolling() {
   if (timer) return;
-  timer = window.setInterval(refresh, 2000);
+  timer = window.setInterval(refresh, 3000);
 }
 function stopPolling() {
   if (timer) window.clearInterval(timer);
   timer = undefined;
 }
 
+function onVisibility() {
+  if (document.visibilityState === "visible") void refresh();
+}
+
 let booted = false;
 
 onMounted(async () => {
+  document.addEventListener("visibilitychange", onVisibility);
   await refresh();
   booted = true;
 });
@@ -178,6 +184,7 @@ onDeactivated(stopPolling);
 
 onUnmounted(() => {
   stopPolling();
+  document.removeEventListener("visibilitychange", onVisibility);
 });
 </script>
 
