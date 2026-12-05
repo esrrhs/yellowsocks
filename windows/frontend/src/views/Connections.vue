@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { GetOverview, GetProcesses, GetSessions } from "../../wailsjs/go/guiapp/App";
 import { stats } from "../../wailsjs/go/models";
 import { fmtBps, fmtBytes, fmtAge } from "../format";
@@ -9,12 +9,15 @@ import { t } from "../i18n";
 type Tab = "conns" | "apps" | "dest";
 
 const tab = ref<Tab>("conns");
-const sessions = ref<stats.SessionView[]>([]);
+const sessions = shallowRef<stats.SessionView[]>([]);
+// One data URL per process instead of one per session row. The displayed icon
+// is unchanged; only the duplicated base64 payload is held once.
+const processIcons = shallowRef<Map<string, string>>(new Map());
 // The list comes back capped, so this is the collector's own count. Showing it
 // as the denominator keeps "200 / 320" honest instead of pretending the table
 // holds everything.
 const liveTotal = ref(0);
-const processes = ref<stats.ProcessStat[]>([]);
+const processes = shallowRef<stats.ProcessStat[]>([]);
 const query = ref("");
 // UDP associations are no longer recorded (UDP relay is direct-only and
 // unattributed), so the filter is just the routing decision.
@@ -43,6 +46,19 @@ function toggleSort(key: SortKey) {
 
 let timer: number | undefined;
 
+function applySessions(list: stats.SessionView[]) {
+  const icons = new Map<string, string>();
+  const rows = list.map((s) => {
+    if (s.process_name && s.process_icon) {
+      if (!icons.has(s.process_name)) icons.set(s.process_name, s.process_icon);
+      return { ...s, process_icon: "" };
+    }
+    return s;
+  });
+  processIcons.value = icons;
+  sessions.value = rows;
+}
+
 async function refresh() {
   if (document.visibilityState !== "visible") return;
   // Each binding returns nil when the engine is stopped, which is also what an
@@ -50,12 +66,12 @@ async function refresh() {
   try {
     if (tab.value === "conns") {
       const [list, ov] = await Promise.all([GetSessions(), GetOverview()]);
-      sessions.value = list ?? [];
+      applySessions(list ?? []);
       liveTotal.value = ov?.active_conns ?? sessions.value.length;
     } else if (tab.value === "apps") {
       processes.value = (await GetProcesses()) ?? [];
     } else {
-      sessions.value = (await GetSessions()) ?? [];
+      applySessions((await GetSessions()) ?? []);
     }
   } catch {
     // Engine stopped between the switch and the call; the next tick recovers.
@@ -368,7 +384,7 @@ onUnmounted(() => {
       </div>
 
       <div class="card table-card">
-        <table class="tbl tbl-fixed">
+        <table class="tbl tbl-fixed virt-rows">
           <colgroup>
             <col style="width: 29%" />
             <col style="width: 16%" />
@@ -440,7 +456,12 @@ onUnmounted(() => {
               </td>
               <td class="dim mono wrap">
                 <span v-if="s.process_name" class="proc" :title="s.client">
-                  <img v-if="s.process_icon" :src="s.process_icon" class="proc-icon" alt="" />
+                  <img
+                    v-if="processIcons.get(s.process_name)"
+                    :src="processIcons.get(s.process_name) || ''"
+                    class="proc-icon"
+                    alt=""
+                  />
                   <span class="proc-name">{{ s.process_name }}</span>
                 </span>
                 <span v-else>{{ s.client || "—" }}</span>
@@ -479,7 +500,7 @@ onUnmounted(() => {
 
     <template v-else-if="tab === 'apps'">
       <div class="card table-card">
-        <table class="tbl tbl-fixed">
+        <table class="tbl tbl-fixed virt-rows">
           <colgroup>
             <col style="width: 26%" />
             <col style="width: 12%" />

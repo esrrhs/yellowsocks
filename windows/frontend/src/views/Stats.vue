@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import {
   GetLifetimeDomains,
   GetLifetimeProcesses,
@@ -18,7 +18,7 @@ import {
 import { errText, t } from "../i18n";
 
 const lifetime = ref<stats.LifetimeStats | null>(null);
-const domains = ref<stats.DomainStat[]>([]);
+const domains = shallowRef<stats.DomainStat[]>([]);
 const actionError = ref("");
 
 let timer: number | undefined;
@@ -70,7 +70,7 @@ async function resetLifetime() {
 // Shared with the Connections page's destination tab (dest-group.ts), so
 // both screens classify the same bytes the same way.
 
-const processes = ref<stats.ProcessStat[]>([]);
+const processes = shallowRef<stats.ProcessStat[]>([]);
 
 // One side of the application view: rows are the attributed processes, and
 // the catch-all is TCP traffic whose process could not be determined (UDP

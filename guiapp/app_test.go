@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
@@ -264,4 +265,48 @@ func TestConnectivityAndLogsWhenEngineStopped(t *testing.T) {
 		// all empty when stopped is acceptable
 	}
 	_ = a.GetSeries(60)
+}
+
+func TestTailLinesIncrementalMatchesFreshRead(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "tail.log")
+	if err := os.WriteFile(p, []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := tailCacheKey{path: p, maxBytes: 1024, limit: 3}
+	if _, err := tailLines(p, key.maxBytes, key.limit); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("d\ne"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	stamp := time.Now().Add(-time.Second)
+	if err := os.Chtimes(p, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := tailLines(p, key.maxBytes, key.limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tailCacheMu.Lock()
+	delete(tailCache, key)
+	tailCacheMu.Unlock()
+	want, err := tailLines(p, key.maxBytes, key.limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("incremental tail = %q, fresh tail = %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("line %d: incremental = %q, fresh = %q", i, got[i], want[i])
+		}
+	}
 }

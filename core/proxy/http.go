@@ -431,7 +431,7 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 	// buffered in br; the tunnel must drain them first or they are lost.
 	tunnelConn := &prefixedReaderConn{Conn: clientConn, br: br}
 
-	loggo.Info("[HTTP Proxy] CONNECT %s -> %s (%s, Decision: %s)",
+	loggo.Debug("[HTTP Proxy] CONNECT %s -> %s (%s, Decision: %s)",
 		clientConn.RemoteAddr(), targetAddr, realHost, ruleStr)
 
 	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)
@@ -553,7 +553,7 @@ func (s *HTTPServer) handleStandardHTTP(clientConn net.Conn, br *bufio.Reader, m
 		ruleStr = "Direct"
 	}
 
-	loggo.Info("[HTTP Proxy] %s %s -> %s (%s, Decision: %s)",
+	loggo.Debug("[HTTP Proxy] %s %s -> %s (%s, Decision: %s)",
 		method, rawURI, targetAddr, realHost, ruleStr)
 
 	sess := s.beginSession(stats.ProtoHTTP, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)

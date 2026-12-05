@@ -327,7 +327,7 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		ruleStr = "Direct"
 	}
 
-	loggo.Info("[SOCKS5] TCP CONNECT %s -> %s (%s, Decision: %s)",
+	loggo.Debug("[SOCKS5] TCP CONNECT %s -> %s (%s, Decision: %s)",
 		clientConn.RemoteAddr(), targetAddr, realHost, ruleStr)
 
 	sess := s.beginSession(stats.ProtoSOCKS5, addrString(clientConn.RemoteAddr()), realHost, targetPort, direct)
@@ -448,7 +448,7 @@ func (s *Socks5Server) handleUDPAssociate(clientConn net.Conn, targetHost string
 		return
 	}
 
-	loggo.Info("[SOCKS5] UDP ASSOCIATE ready on %s for client TCP %s", bndAddr, clientConn.RemoteAddr())
+	loggo.Debug("[SOCKS5] UDP ASSOCIATE ready on %s for client TCP %s", bndAddr, clientConn.RemoteAddr())
 
 	assocClosed := atomic.Bool{}
 	activeClientUDP := atomic.Pointer[net.UDPAddr]{}

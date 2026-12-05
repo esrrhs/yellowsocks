@@ -10,6 +10,7 @@
 package stats
 
 import (
+	"container/heap"
 	"fmt"
 	"net"
 	"sort"
@@ -247,12 +248,12 @@ type SessionView struct {
 	// AttrTarget is the literal dial target for attribution retries; internal
 	// plumbing, never serialized.
 	AttrTarget string `json:"-"`
-	Start       int64  `json:"start"` // unix seconds
-	AgeMs       int64  `json:"age_ms"`
-	Upload      int64  `json:"upload_bytes"`
-	Download    int64  `json:"download_bytes"`
-	UploadBps   int64  `json:"upload_bps"`
-	DownBps     int64  `json:"download_bps"`
+	Start      int64  `json:"start"` // unix seconds
+	AgeMs      int64  `json:"age_ms"`
+	Upload     int64  `json:"upload_bytes"`
+	Download   int64  `json:"download_bytes"`
+	UploadBps  int64  `json:"upload_bps"`
+	DownBps    int64  `json:"download_bps"`
 }
 
 // Rate is a transfer speed sample in bytes per second.
@@ -1249,6 +1250,34 @@ func (c *Collector) Overview() Overview {
 	return o
 }
 
+// scoredSession is one candidate in the top-K selection. The heap keeps the
+// weakest candidate at the root so a full buffer never needs a full re-sort.
+type scoredSession struct {
+	s    *Session
+	rate int64
+}
+
+type sessionMinHeap []scoredSession
+
+func (h sessionMinHeap) Len() int { return len(h) }
+func (h sessionMinHeap) Less(i, j int) bool {
+	if h[i].rate != h[j].rate {
+		return h[i].rate < h[j].rate
+	}
+	// A lower id is older and loses ties, matching the id-descending order
+	// the full sort used to produce.
+	return h[i].s.id < h[j].s.id
+}
+func (h sessionMinHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *sessionMinHeap) Push(x any)   { *h = append(*h, x.(scoredSession)) }
+func (h *sessionMinHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
+
 // ActiveSessions returns the live sessions, newest first.
 func (c *Collector) ActiveSessions(opt ActiveOptions) []SessionView {
 	if opt.Limit <= 0 {
@@ -1272,27 +1301,34 @@ func (c *Collector) ActiveSessions(opt ActiveOptions) []SessionView {
 	}
 	c.mu.RUnlock()
 
-	sort.Slice(all, func(i, j int) bool { return all[i].id > all[j].id })
 	if len(all) > opt.Limit {
 		// Truncating by age alone would hide a long-running heavy download
 		// behind newer idle connections: keep the busiest ones instead.
-		type scored struct {
-			s    *Session
-			rate int64
-		}
-		sc := make([]scored, len(all))
-		for i, s := range all {
+		// A bounded heap returns the same set and order as the old full sorts.
+		h := make(sessionMinHeap, 0, opt.Limit)
+		for _, s := range all {
 			u, d := s.rates(now, s.upload.Load(), s.download.Load())
-			sc[i] = scored{s, u + d}
+			item := scoredSession{s: s, rate: u + d}
+			if h.Len() < opt.Limit {
+				heap.Push(&h, item)
+				continue
+			}
+			worst := h[0]
+			if item.rate > worst.rate || (item.rate == worst.rate && item.s.id > worst.s.id) {
+				h[0] = item
+				heap.Fix(&h, 0)
+			}
 		}
-		sort.SliceStable(sc, func(i, j int) bool { return sc[i].rate > sc[j].rate })
-		keep := sc[:opt.Limit]
-		sort.Slice(keep, func(i, j int) bool { return keep[i].s.id > keep[j].s.id })
-		all = all[:0]
-		for _, k := range keep {
-			all = append(all, k.s)
+		keep := make([]*Session, 0, h.Len())
+		for h.Len() > 0 {
+			keep = append(keep, heap.Pop(&h).(scoredSession).s)
 		}
+		sort.Slice(keep, func(i, j int) bool { return keep[i].id > keep[j].id })
+		all = keep
+	} else {
+		sort.Slice(all, func(i, j int) bool { return all[i].id > all[j].id })
 	}
+
 	out := make([]SessionView, 0, len(all))
 	for _, s := range all {
 		out = append(out, s.view(now))

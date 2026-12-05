@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { GetLogs, GetLogPath } from "../../wailsjs/go/guiapp/App";
 import { t } from "../i18n";
 
@@ -9,7 +9,7 @@ import { t } from "../i18n";
 type Level = "" | "INFO" | "WARN" | "ERROR" | "DEBUG";
 
 const level = ref<Level>("");
-const lines = ref<string[]>([]);
+const lines = shallowRef<string[]>([]);
 const query = ref("");
 const follow = ref(true);
 const logDir = ref("");

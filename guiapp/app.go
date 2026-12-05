@@ -158,6 +158,10 @@ type App struct {
 	// at boot, refreshed from the live collector on every poll, served from
 	// the cache when the engine is gone.
 	lifetimeDomains []stats.DomainStat
+	// Short cache for the sorted live table: the statistics page polls every
+	// few seconds but the underlying table changes far more slowly.
+	lifetimeDomainsAt    time.Time
+	lifetimeDomainsLimit int
 	// lifetimeProcesses mirrors the per-application table the same way.
 	lifetimeProcesses []stats.ProcessStat
 	// lifetime metrics (peaks, max concurrency, on-time) cached the same way.
@@ -365,6 +369,8 @@ func (a *App) StartEngine() error {
 	a.engine = engine
 	a.lastCfg = cfg
 	a.running = true
+	a.lifetimeDomainsAt = time.Time{}
+	a.lifetimeDomainsLimit = 0
 	a.emitStatusLocked(nil)
 	loggo.Info("[GUI] engine started")
 
@@ -1130,8 +1136,22 @@ func (a *App) GetLifetimeDomains(limit int) []stats.DomainStat {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.running && a.engine != nil {
+		// Reuse the already-sorted slice for a few seconds. The returned
+		// count, order and contents are unchanged; only freshness is bounded
+		// by the cache window.
+		if a.lifetimeDomains != nil &&
+			a.lifetimeDomainsLimit == limit &&
+			time.Since(a.lifetimeDomainsAt) < 5*time.Second {
+			out := a.lifetimeDomains
+			if limit > 0 && len(out) > limit {
+				out = out[:limit]
+			}
+			return out
+		}
 		out := a.engine.Stats().Domains(limit, "bytes")
 		a.lifetimeDomains = out
+		a.lifetimeDomainsLimit = limit
+		a.lifetimeDomainsAt = time.Now()
 		return out
 	}
 	out := a.lifetimeDomains
@@ -1156,6 +1176,8 @@ func (a *App) ResetLifetimeStats() error {
 		a.lifetimeAll, a.lifetimeDirect, a.lifetimeProxy = stats.Counters{}, stats.Counters{}, stats.Counters{}
 		a.lifetimeDomains = nil
 		a.lifetimeProcesses = nil
+		a.lifetimeDomainsAt = time.Time{}
+		a.lifetimeDomainsLimit = 0
 		a.lifetimePeakUp, a.lifetimePeakDown, a.lifetimeMaxConns, a.lifetimeActiveSec = 0, 0, 0, 0
 		a.mu.Unlock()
 		return nil
@@ -1172,6 +1194,8 @@ func (a *App) ResetLifetimeStats() error {
 	a.lifetimeAll, a.lifetimeDirect, a.lifetimeProxy = stats.Counters{}, stats.Counters{}, stats.Counters{}
 	a.lifetimeDomains = nil
 	a.lifetimeProcesses = nil
+	a.lifetimeDomainsAt = time.Time{}
+	a.lifetimeDomainsLimit = 0
 	a.lifetimePeakUp, a.lifetimePeakDown, a.lifetimeMaxConns, a.lifetimeActiveSec = 0, 0, 0, 0
 	a.mu.Unlock()
 	return err

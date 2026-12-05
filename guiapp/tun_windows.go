@@ -68,16 +68,15 @@ var wintunDLL []byte
 // the teardown (see enable's cancelled checks).
 const tunBringUpDeadline = 120 * time.Second
 
-
 // tunManager owns the tun2socks engine lifecycle and the Windows routing
 // state around it.
 type tunManager struct {
 	mu         sync.Mutex
-	active     atomic.Bool    // lock-free: the guard and disable() read it
-	bringingUp atomic.Bool    // true between "touch the OS" and "verified"
-	hung       atomic.Bool    // latched by forceTeardown; later calls skip mu
-	stopped    atomic.Bool    // stops the pipeline watchdog
-	stopMu     sync.Mutex     // serializes tun2socks Stop calls
+	active     atomic.Bool     // lock-free: the guard and disable() read it
+	bringingUp atomic.Bool     // true between "touch the OS" and "verified"
+	hung       atomic.Bool     // latched by forceTeardown; later calls skip mu
+	stopped    atomic.Bool     // stops the pipeline watchdog
+	stopMu     sync.Mutex      // serializes tun2socks Stop calls
 	openHandle *wintun.Adapter // keeps our OpenAdapter reference alive
 	luid       wgwinipcfg.LUID
 	physIfIdx  uint32
@@ -116,7 +115,7 @@ type dnsOverride struct {
 var manager = &tunManager{}
 
 func tunEnable(params TunParams) error { return manager.enable(params) }
-func tunShutdownPlatform() error      { manager.shutdown(); return nil }
+func tunShutdownPlatform() error       { manager.shutdown(); return nil }
 func tunDisable() error                { return manager.disable() }
 func tunIsActive() bool                { return manager.isActive() }
 
@@ -250,7 +249,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		tun2socks_engine.Insert(&tun2socks_engine.Key{
 			Device:     "tun://" + tunAdapterName,
 			Proxy:      "socks5://" + params.Socks5Addr,
-			LogLevel:   "debug",
+			LogLevel:   "info",
 			MTU:        tunMTU,
 			UDPTimeout: 60 * time.Second,
 		})

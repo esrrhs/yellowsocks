@@ -1895,6 +1895,13 @@ body {
     background: var(--raise);
 }
 
+/* Keep every row in the DOM and in the data array; only skip layout/paint for
+   rows outside the viewport. The remembered intrinsic size avoids scroll jump. */
+.tbl.virt-rows tbody tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+}
+
 .tbl .right {
     text-align: right;
 }
@@ -2106,6 +2113,8 @@ body {
     padding: 1px 12px;
     white-space: pre-wrap;
     word-break: break-all;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 18.4px;
 }
 
 .log-line:hover {
