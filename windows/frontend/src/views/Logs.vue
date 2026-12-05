@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { GetLogs, GetLogPath } from "../../wailsjs/go/guiapp/App";
 import { t } from "../i18n";
+import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 // loggo writes one file per level, so "all" is a merge of four files served
 // oldest-first by the backend. The view re-reads the tail every second instead
@@ -57,7 +58,7 @@ function onScroll() {
 }
 
 async function load() {
-  if (document.visibilityState !== "visible") return;
+  if (!isWindowVisible()) return;
   try {
     lines.value = (await GetLogs(level.value, 500)) ?? [];
   } catch {
@@ -99,12 +100,14 @@ function stopPolling() {
   timer = undefined;
 }
 
+let offVisibility: (() => void) | undefined;
+
 function onVisibility() {
-  if (document.visibilityState === "visible") void load();
+  if (isWindowVisible()) void load();
 }
 
 onMounted(async () => {
-  document.addEventListener("visibilitychange", onVisibility);
+  offVisibility = watchWindowVisibility(onVisibility);
   try {
     logDir.value = await GetLogPath();
   } catch {
@@ -123,7 +126,7 @@ onDeactivated(stopPolling);
 
 onUnmounted(() => {
   stopPolling();
-  document.removeEventListener("visibilitychange", onVisibility);
+  offVisibility?.();
 });
 </script>
 

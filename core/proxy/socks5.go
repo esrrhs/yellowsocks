@@ -378,7 +378,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		}
 
 		if sppAddr == "" {
-			loggo.Error("[SOCKS5] No upstream SPP proxy available for proxy route to %s", targetAddr)
+			if n := upstreamErrGate("socks5:no-upstream"); n >= 0 {
+				loggo.Error("[SOCKS5] No upstream SPP proxy available for proxy route to %s%s", targetAddr, gateSuffix(n))
+			}
 			sess.Fail(errors.New("no upstream SPP proxy available"))
 			_ = network.Sock5SendConnectReply(clientConn, 0x01, "0.0.0.0:0")
 			return
@@ -386,7 +388,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 
 		sppTCPAddr, err := net.ResolveTCPAddr("tcp", sppAddr)
 		if err != nil {
-			loggo.Error("[SOCKS5] Resolve SPP upstream %s failed: %v", sppAddr, err)
+			if n := upstreamErrGate("socks5:resolve:" + sppAddr); n >= 0 {
+				loggo.Error("[SOCKS5] Resolve SPP upstream %s failed: %v%s", sppAddr, err, gateSuffix(n))
+			}
 			sess.Fail(fmt.Errorf("resolve SPP upstream: %w", err))
 			_ = network.Sock5SendConnectReply(clientConn, 0x01, "0.0.0.0:0")
 			return
@@ -394,7 +398,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 
 		sppConn, err := netdial.DialTCP(nil, sppTCPAddr, 10*time.Second)
 		if err != nil {
-			loggo.Error("[SOCKS5] Dial SPP upstream %s (%s) failed: %v", sppAddr, nodeName, err)
+			if n := upstreamErrGate("socks5:dial:" + nodeName); n >= 0 {
+				loggo.Error("[SOCKS5] Dial SPP upstream %s (%s) failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))
+			}
 			if rep, ok := s.cfg.Upstream.(NodeFailureReporter); ok && nodeName != "" {
 				rep.ReportNodeFailure(nodeName, err)
 			} else if rep, ok := s.cfg.Upstream.(interface{ ReportFailure(error) }); ok {
@@ -408,7 +414,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 
 		user, pass := nodeUser, nodePass
 		if err := network.Sock5Handshake(sppConn, 5000, user, pass); err != nil {
-			loggo.Error("[SOCKS5] SPP upstream %s (%s) handshake failed: %v", sppAddr, nodeName, err)
+			if n := upstreamErrGate("socks5:handshake:" + nodeName); n >= 0 {
+				loggo.Error("[SOCKS5] SPP upstream %s (%s) handshake failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))
+			}
 			if rep, ok := s.cfg.Upstream.(NodeFailureReporter); ok && nodeName != "" {
 				rep.ReportNodeFailure(nodeName, err)
 			} else if rep, ok := s.cfg.Upstream.(interface{ ReportFailure(error) }); ok {
@@ -420,7 +428,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 		}
 
 		if err := network.Sock5SetRequest(sppConn, canonicalHost(forwardHost), targetPort, 10000); err != nil {
-			loggo.Error("[SOCKS5] SPP upstream connect to %s via %s failed: %v", targetAddr, nodeName, err)
+			if n := upstreamErrGate("socks5:connect:" + nodeName); n >= 0 {
+				loggo.Error("[SOCKS5] SPP upstream connect to %s via %s failed: %v%s", targetAddr, nodeName, err, gateSuffix(n))
+			}
 			sess.Fail(fmt.Errorf("SPP upstream connect: %w", err))
 			_ = network.Sock5SendConnectReply(clientConn, 0x01, "0.0.0.0:0")
 			return

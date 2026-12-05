@@ -24,6 +24,7 @@ import { EventsOn } from "../../wailsjs/runtime/runtime";
 import { guiapp, stats } from "../../wailsjs/go/models";
 import { fmtBytes, fmtBps, fmtCountry, fmtHM, fmtUptime } from "../format";
 import { errText, t, type MsgKey } from "../i18n";
+import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 const status = ref(new guiapp.EngineStatus());
 const overview = ref<stats.Overview | null>(null);
@@ -54,7 +55,7 @@ let offProbe: (() => void) | undefined;
 // fact and, worse, the counters on screen lag the tick that just fired; in
 // parallel the page has all of them by the time the tick ends.
 async function refresh() {
-  if (document.visibilityState !== "visible") return;
+  if (!isWindowVisible()) return;
   const [ov, pts, life] = await Promise.all([
     GetOverview().catch(() => null),
     GetSeries(1800).catch(() => [] as stats.SeriesPoint[]),
@@ -275,8 +276,10 @@ function stopPolling() {
 // first tick after it is shown again can be up to a second late and the
 // counters would sit on the stale sample. Re-poll the moment the page is
 // visible instead of waiting for that tick.
+let offVisibility: (() => void) | undefined;
+
 function onVisibility() {
-  if (document.visibilityState === "visible") void refresh();
+  if (isWindowVisible()) void refresh();
 }
 
 onMounted(async () => {
@@ -301,7 +304,7 @@ onMounted(async () => {
   offProbe = EventsOn("probe:report", (r: guiapp.ProbeReport) => {
     probe.value = new guiapp.ProbeReport(r);
   });
-  document.addEventListener("visibilitychange", onVisibility);
+  offVisibility = watchWindowVisibility(onVisibility);
   await bootstrap();
   booted = true;
 });
@@ -318,7 +321,7 @@ onDeactivated(stopPolling);
 
 onUnmounted(() => {
   stopPolling();
-  document.removeEventListener("visibilitychange", onVisibility);
+  offVisibility?.();
   offStatus?.();
   offStatus = undefined;
   offProbe?.();

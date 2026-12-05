@@ -2348,6 +2348,13 @@ body {
     animation: sidebar-glint 5.6s cubic-bezier(0.45, 0, 0.25, 1) infinite;
 }
 
+/* Wails hides the window to the tray with SW_HIDE, and WebView2 keeps this
+   animation running in that state. Pause it while the window is hidden: the
+   sweep is invisible anyway and no longer costs compositor work. */
+html.ys-window-hidden .sidebar-toggle:not(:disabled)::after {
+    animation-play-state: paused;
+}
+
 @keyframes sidebar-glint {
     0%,
     68% {

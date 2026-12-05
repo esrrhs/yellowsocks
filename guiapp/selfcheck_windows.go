@@ -72,6 +72,18 @@ func windowResponds(hwnd uintptr) bool {
 	return r1 != 0
 }
 
+// windowIsVisible reports only whether the Wails window is on screen. Unlike
+// mainWindowState it skips the WM_NULL responsiveness probe: the visibility
+// loop runs every second and must never block on a stalled UI thread.
+func windowIsVisible() bool {
+	hwnd := findMainWindow()
+	if hwnd == 0 {
+		return false
+	}
+	v, _, _ := procIsWindowVisible.Call(hwnd)
+	return v != 0
+}
+
 // trayLoopResponsive reports whether the tray's message loop answers. A tray
 // window that is gone (still starting, or already shut down) counts as
 // responsive; only a window that is there and silent is the failure. A window

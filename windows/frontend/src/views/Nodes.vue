@@ -5,6 +5,7 @@ import { GetConfig, GetNodes, GetNodeStatuses, SaveConfig } from "../../wailsjs/
 import { sppclient, stats } from "../../wailsjs/go/models";
 import { fmtBytes, fmtClock } from "../format";
 import { errText, t } from "../i18n";
+import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 // The upstream node pool. One place edits the config file's `nodes:` list:
 // multiple entries form the priority tiers the CLI supports (lower number
@@ -66,7 +67,7 @@ async function refreshTraffic() {
 }
 
 async function refreshStatuses() {
-  if (document.visibilityState !== "visible") return;
+  if (!isWindowVisible()) return;
   void refreshTraffic();
   try {
     const list = (await GetNodeStatuses()) ?? [];
@@ -97,14 +98,16 @@ function stopStatusPolling() {
   statusTimer = undefined;
 }
 
+let offVisibility: (() => void) | undefined;
+
 function onVisibility() {
-  if (document.visibilityState === "visible") void refreshStatuses();
+  if (isWindowVisible()) void refreshStatuses();
 }
 
 let statusBooted = false;
 
 onMounted(async () => {
-  document.addEventListener("visibilitychange", onVisibility);
+  offVisibility = watchWindowVisibility(onVisibility);
   await load();
   statusBooted = true;
   await refreshStatuses();
@@ -119,7 +122,7 @@ onDeactivated(stopStatusPolling);
 
 onUnmounted(() => {
   stopStatusPolling();
-  document.removeEventListener("visibilitychange", onVisibility);
+  offVisibility?.();
 });
 
 function statusOf(name: string): sppclient.NodeStatus | undefined {

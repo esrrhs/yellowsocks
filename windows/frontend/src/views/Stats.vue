@@ -16,6 +16,7 @@ import {
   type DestRow,
 } from "../dest-group";
 import { errText, t } from "../i18n";
+import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 const lifetime = ref<stats.LifetimeStats | null>(null);
 const domains = shallowRef<stats.DomainStat[]>([]);
@@ -40,7 +41,7 @@ function avgBps(up: boolean): string {
 }
 
 async function refresh() {
-  if (document.visibilityState !== "visible") return;
+  if (!isWindowVisible()) return;
   const [life, doms, procs] = await Promise.all([
     GetLifetimeStats().catch(() => null),
     GetLifetimeDomains(3000).catch(() => [] as stats.DomainStat[]),
@@ -161,14 +162,16 @@ function stopPolling() {
   timer = undefined;
 }
 
+let offVisibility: (() => void) | undefined;
+
 function onVisibility() {
-  if (document.visibilityState === "visible") void refresh();
+  if (isWindowVisible()) void refresh();
 }
 
 let booted = false;
 
 onMounted(async () => {
-  document.addEventListener("visibilitychange", onVisibility);
+  offVisibility = watchWindowVisibility(onVisibility);
   await refresh();
   booted = true;
 });
@@ -184,7 +187,7 @@ onDeactivated(stopPolling);
 
 onUnmounted(() => {
   stopPolling();
-  document.removeEventListener("visibilitychange", onVisibility);
+  offVisibility?.();
 });
 </script>
 

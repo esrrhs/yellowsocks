@@ -8,3 +8,8 @@ package guiapp
 func mainWindowState() (visible bool, responsive bool) { return false, true }
 
 func trayLoopResponsive() bool { return true }
+
+// Non-Windows shells handle their own window visibility. Reporting visible
+// leaves the frontend on document.visibilityState alone, which is the only
+// signal available there.
+func windowIsVisible() bool { return true }

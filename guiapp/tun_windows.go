@@ -249,7 +249,11 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		tun2socks_engine.Insert(&tun2socks_engine.Key{
 			Device:     "tun://" + tunAdapterName,
 			Proxy:      "socks5://" + params.Socks5Addr,
-			LogLevel:   "info",
+			// tun2socks logs one "[UDP] src <-> dst" info line per flow at
+			// info level, which grows the captured stderr file by hundreds
+			// of KB/min under real traffic. Warn keeps dial failures and
+			// other fault signals while dropping per-connection chatter.
+			LogLevel:   "warn",
 			MTU:        tunMTU,
 			UDPTimeout: 60 * time.Second,
 		})

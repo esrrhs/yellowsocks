@@ -5,6 +5,7 @@ import { stats } from "../../wailsjs/go/models";
 import { fmtBps, fmtBytes, fmtAge } from "../format";
 import { buildLiveDestGroup } from "../dest-group";
 import { t } from "../i18n";
+import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 type Tab = "conns" | "apps" | "dest";
 
@@ -60,7 +61,7 @@ function applySessions(list: stats.SessionView[]) {
 }
 
 async function refresh() {
-  if (document.visibilityState !== "visible") return;
+  if (!isWindowVisible()) return;
   // Each binding returns nil when the engine is stopped, which is also what an
   // empty list looks like here, so the tables just go blank.
   try {
@@ -309,12 +310,14 @@ function stopPolling() {
   timer = undefined;
 }
 
+let offVisibility: (() => void) | undefined;
+
 function onVisibility() {
-  if (document.visibilityState === "visible") void refresh();
+  if (isWindowVisible()) void refresh();
 }
 
 onMounted(async () => {
-  document.addEventListener("visibilitychange", onVisibility);
+  offVisibility = watchWindowVisibility(onVisibility);
   await refresh();
   booted = true;
 });
@@ -328,7 +331,7 @@ onDeactivated(stopPolling);
 
 onUnmounted(() => {
   stopPolling();
-  document.removeEventListener("visibilitychange", onVisibility);
+  offVisibility?.();
 });
 </script>
 

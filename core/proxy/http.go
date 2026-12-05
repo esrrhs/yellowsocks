@@ -482,7 +482,9 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 		}
 
 		if sppAddr == "" {
-			loggo.Error("[HTTP Proxy] No upstream SPP proxy available for proxy route to %s", targetAddr)
+			if n := upstreamErrGate("http:no-upstream"); n >= 0 {
+				loggo.Error("[HTTP Proxy] No upstream SPP proxy available for proxy route to %s%s", targetAddr, gateSuffix(n))
+			}
 			sess.Fail(errors.New("no upstream SPP proxy available"))
 			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
 			_, _ = clientConn.Write([]byte(http502))
@@ -491,7 +493,9 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 
 		sppTCPAddr, err := net.ResolveTCPAddr("tcp", sppAddr)
 		if err != nil {
-			loggo.Error("[HTTP Proxy] Resolve SPP upstream failed: %v", err)
+			if n := upstreamErrGate("http:resolve"); n >= 0 {
+				loggo.Error("[HTTP Proxy] Resolve SPP upstream failed: %v%s", err, gateSuffix(n))
+			}
 			sess.Fail(fmt.Errorf("resolve SPP upstream: %w", err))
 			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
 			_, _ = clientConn.Write([]byte(http502))
@@ -500,7 +504,9 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 
 		sppConn, err := netdial.DialTCP(nil, sppTCPAddr, 10*time.Second)
 		if err != nil {
-			loggo.Error("[HTTP Proxy] Dial SPP upstream %s (%s) failed: %v", sppAddr, nodeName, err)
+			if n := upstreamErrGate("http:dial:" + nodeName); n >= 0 {
+				loggo.Error("[HTTP Proxy] Dial SPP upstream %s (%s) failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))
+			}
 			if rep, ok := s.cfg.Upstream.(NodeFailureReporter); ok && nodeName != "" {
 				rep.ReportNodeFailure(nodeName, err)
 			} else if rep, ok := s.cfg.Upstream.(interface{ ReportFailure(error) }); ok {
@@ -515,7 +521,9 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 
 		user, pass := nodeUser, nodePass
 		if err := network.Sock5Handshake(sppConn, 5000, user, pass); err != nil {
-			loggo.Error("[HTTP Proxy] SPP upstream %s (%s) handshake failed: %v", sppAddr, nodeName, err)
+			if n := upstreamErrGate("http:handshake:" + nodeName); n >= 0 {
+				loggo.Error("[HTTP Proxy] SPP upstream %s (%s) handshake failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))
+			}
 			if rep, ok := s.cfg.Upstream.(NodeFailureReporter); ok && nodeName != "" {
 				rep.ReportNodeFailure(nodeName, err)
 			} else if rep, ok := s.cfg.Upstream.(interface{ ReportFailure(error) }); ok {
@@ -528,7 +536,9 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 		}
 
 		if err := network.Sock5SetRequest(sppConn, forwardHost, targetPort, 10000); err != nil {
-			loggo.Error("[HTTP Proxy] SPP upstream connect to %s via %s failed: %v", targetAddr, nodeName, err)
+			if n := upstreamErrGate("http:connect:" + nodeName); n >= 0 {
+				loggo.Error("[HTTP Proxy] SPP upstream connect to %s via %s failed: %v%s", targetAddr, nodeName, err, gateSuffix(n))
+			}
 			sess.Fail(fmt.Errorf("SPP upstream connect: %w", err))
 			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
 			_, _ = clientConn.Write([]byte(http502))

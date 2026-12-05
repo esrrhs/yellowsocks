@@ -278,6 +278,9 @@ func (a *App) Startup(ctx context.Context) {
 	// handover.
 	a.uiHeartbeat.Store(time.Now().UnixNano())
 	go a.healthSelfCheckLoop()
+	// WebView2 does not flip document.visibilityState when Wails hides the
+	// window to the tray, so push the real Win32 state to the renderer.
+	go a.windowVisibilityLoop()
 	// TUN mode needs the engine running; the boot flag alone is not enough.
 	wantEngine := st.AutoStartCore || st.TunMode
 	if wantEngine {
@@ -1245,7 +1248,25 @@ func (a *App) GetSessions() []stats.SessionView {
 	// one-second poll expensive; the overview still reports the true total, and
 	// the connections page shows it, so a capped list is visible rather than
 	// silently short.
-	return a.engine.Stats().ActiveSessions(stats.ActiveOptions{Limit: 1000})
+	out := a.engine.Stats().ActiveSessions(stats.ActiveOptions{Limit: 1000})
+	// The frontend keeps one icon per process name, so sending the same data
+	// URL on every row multiplies the Wails/JSON payload by the session count.
+	// Keep the first occurrence of each process icon: the number of rows, their
+	// order and every displayed icon are unchanged, only the duplicated base64
+	// stops crossing the bridge on every poll.
+	seen := make(map[string]struct{}, len(out))
+	for i := range out {
+		name := out[i].ProcessName
+		if name == "" || out[i].ProcessIcon == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			out[i].ProcessIcon = ""
+			continue
+		}
+		seen[name] = struct{}{}
+	}
+	return out
 }
 
 // GetNodeStatuses returns the live per-node availability from the manager's

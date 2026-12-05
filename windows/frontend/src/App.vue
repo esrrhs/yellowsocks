@@ -10,6 +10,7 @@ import About from "./views/About.vue";
 import { Ping, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { t, type MsgKey } from "./i18n";
+import { isWindowVisible, setWindowVisible, watchWindowVisibility } from "./window-visible";
 
 // Drawn, not typed. The previous icons were the Unicode glyphs ⌂ ⇄ ☰ ⚙ ⓘ,
 // which come from whatever font the system falls back to: different weights,
@@ -128,15 +129,30 @@ function setTheme(m: ThemeMode) {
 applyTheme();
 
 let heartbeat: number | undefined;
+let offVisibility: (() => void) | undefined;
+let offWindowEvent: (() => void) | undefined;
 
 onMounted(() => {
   mq.addEventListener("change", applyTheme);
+  // Wails hides the window with SW_HIDE, which does not flip the DOM
+  // visibilityState; the Go side pushes the real Win32 state once a second.
+  offWindowEvent = EventsOn("window:visibility", (visible: boolean) => {
+    setWindowVisible(!!visible);
+  });
+  // The Go self-check only judges the heartbeat while the window is visible,
+  // using the same IsWindowVisible probe, so skipping pings while hidden is
+  // safe. Ping immediately on show so a long tray session cannot look like a
+  // stale heartbeat on the first check after restoring the window.
+  offVisibility = watchWindowVisibility(() => {
+    if (isWindowVisible()) void Ping().catch(() => {});
+  });
   // Heartbeat for the app's health self-check: a visible window that stops
   // beating is a wedged WebView, and the Go side restarts the app instead of
   // leaving a stale page on screen. Hidden windows are throttled by the
   // renderer and are not judged.
   void Ping().catch(() => {});
   heartbeat = window.setInterval(() => {
+    if (!isWindowVisible()) return;
     void Ping().catch(() => {});
   }, 5000);
   EventsOn("engine:status", (st: { running?: boolean }) => {
@@ -148,6 +164,8 @@ onMounted(() => {
 onUnmounted(() => {
   mq.removeEventListener("change", applyTheme);
   window.clearInterval(heartbeat);
+  offVisibility?.();
+  offWindowEvent?.();
 });
 </script>
 
