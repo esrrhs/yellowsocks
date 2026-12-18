@@ -1069,8 +1069,9 @@ func (a *App) quitApp() {
 
 // quitWithWatchdog is quitApp for the paths that take the guard down too: the
 // stop marker goes down first so the guard exits instead of restarting us, and
-// whatever starts the app next (a relaunch, the update handover) clears the
-// marker and starts a fresh guard.
+// whatever starts the app next (a relaunch) clears the marker and starts a
+// fresh guard. Restart handovers use quitApp instead: the guard has to survive
+// a replacement that fails to come up.
 func (a *App) quitWithWatchdog() {
 	if !a.requestQuit() {
 		return

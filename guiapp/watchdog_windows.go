@@ -23,11 +23,11 @@ import (
 const (
 	watchdogExeName   = "yellowsocks-watchdog.exe"
 	watchdogMutexName = `Local\YellowSocksWatchdog`
-	// watchdogStopName means "both processes go down": the tray quit and the
-	// update handover drop it, and the app itself exits on sight of one so a
-	// marker written from outside takes the whole pair down as well. Only the
-	// TUN elevation handover leaves it alone -- the same binaries keep running,
-	// so the guard has to survive the swap.
+	// watchdogStopName means "both processes go down": only an intentional
+	// tray quit drops it, and the app itself exits on sight of one so a marker
+	// written from outside takes the whole pair down as well. The update
+	// self-restart handover and the TUN elevation handover both leave it alone
+	// so the guard survives a failed handover and can restart the app.
 	watchdogStopName = "watchdog.stop"
 	// instanceStateName publishes {"pid":..,"elevated":..}; the guard uses it
 	// to hand over to an elevated copy of itself, because only that copy can
@@ -53,8 +53,9 @@ func clearWatchdogStop() {
 	}
 }
 
-// stopWatchdog tells the guard to exit instead of restarting us: the tray quit
-// and the update handover both use it, because both take the whole pair down.
+// stopWatchdog tells the guard to exit instead of restarting us: only the tray
+// quit uses it (both processes go down). Restart handovers keep the guard
+// alive so a replacement that fails to come up still gets restarted.
 func stopWatchdog() {
 	if err := os.WriteFile(watchdogStopPath(), []byte("quit\n"), 0o644); err != nil {
 		loggo.Warn("[GUI] cannot write the watchdog stop marker: %s", err.Error())

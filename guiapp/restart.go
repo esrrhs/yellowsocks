@@ -58,10 +58,14 @@ func (a *App) restartWatcher() {
 // except --hidden: a restart is an explicit act, so it should come back with a
 // window rather than silently landing in the tray.
 //
-// This path is how both binaries get updated, so the guard exits along with us
-// (quitWithWatchdog); a guard left running would keep the old watchdog binary
-// and the replacement could not start a fresh one. The replacement clears the
-// stop marker at Startup, then starts the new guard.
+// The guard deliberately stays alive through the handover (quitApp, not
+// quitWithWatchdog): it watches the single-instance mutex, so it neither
+// restarts us while the replacement holds it nor dies before the replacement
+// is proven to come up. If the replacement exits on its way in, the guard
+// spawns a replacement of its own instead of leaving the machine with no app
+// and no guard. The tradeoff is that the guard binary is not swapped here;
+// updating it takes an intentional tray Quit followed by a fresh launch, at
+// which point the new copy starts a fresh guard.
 func (a *App) restartForUpgrade() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -84,7 +88,7 @@ func (a *App) restartForUpgrade() {
 	}
 	loggo.Info("[GUI] restart: replacement copy started (pid %d), shutting down", cmd.Process.Pid)
 	a.armForcedExit("restart")
-	a.quitWithWatchdog()
+	a.quitApp()
 }
 
 // armForcedExit guarantees the process goes away even if teardown hangs. The
