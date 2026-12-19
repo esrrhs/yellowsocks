@@ -19,12 +19,15 @@ var (
 
 	mainEnumOnce  sync.Once
 	mainEnumProc  uintptr
+	mainEnumMu    sync.Mutex
 	mainEnumFound uintptr
 	mainEnumSelf  = windows.GetCurrentProcessId()
 )
 
 // findMainWindow locates the Wails window of this process. Registered once for
 // the same reason as the tray callback (syscall.NewCallback has a hard cap).
+// The mutex serialises callers (visibility loop and self-check can overlap)
+// because the callback writes a shared result slot.
 func findMainWindow() uintptr {
 	mainEnumOnce.Do(func() {
 		mainEnumProc = syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
@@ -42,6 +45,8 @@ func findMainWindow() uintptr {
 			return 0
 		})
 	})
+	mainEnumMu.Lock()
+	defer mainEnumMu.Unlock()
 	mainEnumFound = 0
 	procEnumWindows.Call(mainEnumProc, 0)
 	return mainEnumFound
@@ -66,8 +71,10 @@ func windowResponds(hwnd uintptr) bool {
 	if windowInMenuMode(hwnd) {
 		return true
 	}
+	// Generous on purpose: a loaded machine can hold the UI thread for
+	// seconds, and a false probe miss used to feed the restart loop.
 	var res uintptr
-	const timeoutMS = 2000
+	const timeoutMS = 4000
 	r1, _, _ := procSendMsgTimeout.Call(hwnd, wmNull, 0, 0, 0, timeoutMS, uintptr(unsafe.Pointer(&res)))
 	return r1 != 0
 }

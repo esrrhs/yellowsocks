@@ -43,12 +43,13 @@ const (
 	pollInterval = 2 * time.Second
 	// spawnGrace is how long a just-started app has to claim its mutex before
 	// the watchdog decides it did not come up. Generous on purpose: a cold
-	// start on a slow disk or under an antivirus scan has taken close to 20s
-	// to reach the claim, and spawning into that window only produces a
-	// duplicate that loses the single-instance race and flashes a window.
-	// Doubles on every failed attempt up to maxRetryDelay.
-	spawnGrace    = 20 * time.Second
-	maxRetryDelay = 60 * time.Second
+	// start on a slow disk, under antivirus scanning or on a loaded machine
+	// can take close to a minute to reach the claim, and spawning into that
+	// window only produces a duplicate that loses the single-instance race
+	// and flashes a window. Doubles on every failed attempt up to
+	// maxRetryDelay.
+	spawnGrace    = 45 * time.Second
+	maxRetryDelay = 90 * time.Second
 )
 
 type instanceState struct {

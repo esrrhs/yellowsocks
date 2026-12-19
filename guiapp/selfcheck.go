@@ -35,7 +35,7 @@ import (
 const (
 	selfCheckInterval   = 10 * time.Second
 	selfCheckStrikes    = 4 // four consecutive failed rounds is ~40s of trouble
-	heartbeatMaxAge     = 60 * time.Second
+	heartbeatMaxAge     = 90 * time.Second
 	selfRestartWindow   = 15 * time.Minute
 	selfRestartMaxCount = 3
 )
@@ -65,7 +65,23 @@ func (a *App) healthSelfCheckLoop() {
 				continue
 			}
 			prev = now
+			// A machine pegged by something else starves a 4s message probe
+			// and the WebView heartbeat while the app itself is fine; restart
+			// adds load and makes the outage worse. Defer the verdict until
+			// the load settles instead of counting strikes.
+			if systemBusy() {
+				if strikes > 0 {
+					loggo.Info("[GUI] self-check: system is under heavy CPU load; deferring verdict")
+				}
+				strikes = 0
+				continue
+			}
 			reason := a.healthProblem(now)
+			if reason != "" && systemBusy() {
+				// The probes themselves can straddle the moment load spikes.
+				strikes = 0
+				continue
+			}
 			if reason == "" {
 				if strikes > 0 {
 					loggo.Info("[GUI] self-check: healthy again after %d failed round(s)", strikes)

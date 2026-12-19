@@ -31,7 +31,7 @@ const (
 	systrayWindowClass = "SystrayClass"
 	wmNull             = 0
 	smtoAbortIfHung    = 2
-	trayPingTimeoutMS  = 2000
+	trayPingTimeoutMS  = 4000
 )
 
 // Re-adding a dropped icon reuses the library's registration slot: same

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -201,12 +202,28 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	guardDone := make(chan struct{})
 	go func() {
 		defer close(guardDone)
-		select {
-		case <-time.After(tunBringUpDeadline):
-			if m.bringingUp.Load() {
+		// A heavily loaded machine can spend minutes in PowerShell/WMI/tun2socks
+		// setup before the bring-up finishes. Forcing the teardown at the first
+		// deadline under that load used to start a teardown/retry loop that
+		// made the outage worse, so extend the guard while the machine is
+		// saturated (bounded, so a genuinely wedged call is still unwound).
+		const busyExtensions = 5
+		for ext := 0; ; ext++ {
+			select {
+			case <-guardStop:
+				return
+			case <-time.After(tunBringUpDeadline):
+				if !m.bringingUp.Load() {
+					return
+				}
+				if ext < busyExtensions && systemBusy() {
+					loggo.Warn("[TUN] bring-up exceeded %v while the system is under heavy CPU load; extending guard (%d/%d)",
+						tunBringUpDeadline, ext+1, busyExtensions)
+					continue
+				}
 				m.forceTeardown(fmt.Sprintf("bring-up did not finish within %v", tunBringUpDeadline))
+				return
 			}
-		case <-guardStop:
 		}
 	}()
 	// Registered after the unlock defer, so it runs BEFORE the lock is
@@ -383,7 +400,14 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	ps := fmt.Sprintf("New-NetNeighbor -InterfaceAlias '%s' -IPAddress %s -State Permanent -PolicyStore ActiveStore -ErrorAction Stop",
 		tunAdapterName, tunGateway4)
 	if output, nerr := hiddenCommand("powershell", "-NoProfile", "-Command", ps).CombinedOutput(); nerr != nil {
-		loggo.Warn("[TUN] permanent gateway neighbour %s: %v: %s", tunGateway4, nerr, string(output))
+		text := string(output)
+		if strings.Contains(strings.ToLower(text), "already exists") || strings.Contains(text, "已存在") {
+			// Retries after a torn-down bring-up find the permanent entry
+			// left behind on the adapter; it is exactly the entry wanted.
+			loggo.Info("[TUN] permanent gateway neighbour %s already present", tunGateway4)
+		} else {
+			loggo.Warn("[TUN] permanent gateway neighbour %s: %v: %s", tunGateway4, nerr, text)
+		}
 	}
 	// SetRoutesForFamily would fail with ERROR_NOT_FOUND on a freshly
 	// created adapter (its internal flush finds no route rows yet): flush
@@ -843,32 +867,50 @@ func (m *tunManager) startWatchdog(params TunParams) {
 		loggo.Info("[TUN] watchdog: soak=%v deadline=%v interval=%v", params.Soak, deadline, interval)
 		soakStart := time.Now()
 		var lastErr error
+		verified := false
+		busyLogged := false
 		for time.Since(soakStart) < deadline {
 			time.Sleep(interval)
 			if stale() {
 				return
 			}
-			if err := pipelineProbe(); err == nil {
-				lastErr = nil
+			err := pipelineProbe()
+			if err == nil {
+				lastErr, verified = nil, true
 				break
-			} else {
-				lastErr = err
-				loggo.Warn("[TUN] watchdog soak probe failed: %v", err)
 			}
+			if systemBusy() {
+				// Do not judge the pipeline while the machine is starved:
+				// the probe's own timeout is not the pipeline's fault.
+				deadline += interval
+				if !busyLogged {
+					loggo.Warn("[TUN] watchdog: system under heavy CPU load; deferring pipeline checks (%v)", err)
+					busyLogged = true
+				}
+				continue
+			}
+			lastErr = err
+			loggo.Warn("[TUN] watchdog soak probe failed: %v", err)
 		}
 		if lastErr != nil {
 			rollback(fmt.Sprintf("self-probe failed: %v", lastErr))
 			return
 		}
-		loggo.Info("[TUN] watchdog: pipeline verified, probing every 15s")
+		if verified {
+			loggo.Info("[TUN] watchdog: pipeline verified, probing every 15s")
+		} else {
+			loggo.Info("[TUN] watchdog: pipeline verification deferred until CPU load settles; probing every 15s")
+		}
 
 		// The international path is monitored separately: a broken upstream
 		// means "no internet" while the machine is still online, which is the
 		// failure users actually report. It is reported, never rolled back —
 		// tearing the adapter down would not bring the upstream back, and it
 		// would take the working domestic path with it.
-		if err := proxiedProbe(); err != nil {
-			loggo.Warn("[TUN] watchdog: proxied path not working yet: %v", err)
+		if !systemBusy() {
+			if err := proxiedProbe(); err != nil {
+				loggo.Warn("[TUN] watchdog: proxied path not working yet: %v", err)
+			}
 		}
 
 		failures := 0
@@ -878,7 +920,16 @@ func (m *tunManager) startWatchdog(params TunParams) {
 			if stale() {
 				return
 			}
+			// Skip probes entirely while the machine is pegged: their 8s
+			// budget would expire from CPU starvation, not from a dead
+			// pipeline, and rolling back under that load caused a loop.
+			if systemBusy() {
+				continue
+			}
 			if err := pipelineProbe(); err != nil {
+				if systemBusy() {
+					continue
+				}
 				failures++
 				if failures >= 3 {
 					rollback(fmt.Sprintf("pipeline dead: %v", err))
@@ -886,6 +937,9 @@ func (m *tunManager) startWatchdog(params TunParams) {
 				}
 			} else {
 				failures = 0
+				if systemBusy() {
+					continue
+				}
 				if err := proxiedProbe(); err != nil {
 					proxyFailures++
 					if proxyFailures%4 == 1 {

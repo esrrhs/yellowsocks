@@ -651,10 +651,42 @@ func (a *App) scheduleTunRetry(reason string) {
 	a.mu.Unlock()
 	loggo.Warn("[GUI] TUN failed (%s); automatic retry %d/%d in %v", reason, n, tunRetryMax, wait)
 	go func() {
-		select {
-		case <-time.After(wait):
-		case <-a.shutdownDone:
+		sleep := func(d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				return true
+			case <-a.shutdownDone:
+				return false
+			}
+		}
+		if !sleep(wait) {
 			return
+		}
+		// Retrying on a CPU-starved machine only piles more PowerShell,
+		// WMI and wintun work onto the load that made the last attempt slow,
+		// and the retry ladder would burn out without a single fair attempt.
+		// Wait for the load to settle instead; the attempt counter only
+		// advances when an attempt actually runs.
+		loggedBusy := false
+		for {
+			a.mu.Lock()
+			wanted := a.tunWanted
+			a.mu.Unlock()
+			if !wanted {
+				return
+			}
+			if !systemBusy() {
+				break
+			}
+			if !loggedBusy {
+				loggo.Warn("[GUI] TUN retry %d/%d waiting for the system CPU load to settle", n, tunRetryMax)
+				loggedBusy = true
+			}
+			if !sleep(10 * time.Second) {
+				return
+			}
 		}
 		_ = a.applyTun()
 	}()

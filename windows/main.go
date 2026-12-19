@@ -64,7 +64,10 @@ func main() {
 		// TUN teardown, which is much slower than an empty shutdown.
 		instanceWait := time.Second
 		if (guiapp.ElevatedRequested() && !guiapp.ElevatedDirect()) || guiapp.Restarted() {
-			instanceWait = 25 * time.Second
+			// Long enough to outlast the predecessor's forced-exit bound (30s)
+			// plus a slow teardown on a loaded machine; a normal handover
+			// releases the claim in well under a second.
+			instanceWait = 60 * time.Second
 		}
 		if !guiapp.AcquireSingleInstance(instanceWait) {
 			return

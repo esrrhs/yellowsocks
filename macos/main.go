@@ -51,7 +51,7 @@ func main() {
 		// successor needs to outlast the predecessor's TUN teardown.
 		instanceWait := time.Second
 		if (guiapp.ElevatedRequested() && !guiapp.ElevatedDirect()) || guiapp.Restarted() {
-			instanceWait = 25 * time.Second
+			instanceWait = 60 * time.Second
 		}
 		if !guiapp.AcquireSingleInstance(instanceWait) {
 			return

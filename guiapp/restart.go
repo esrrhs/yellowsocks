@@ -106,7 +106,7 @@ func (a *App) armForcedExit(reason string) {
 		select {
 		case <-a.shutdownDone:
 			time.Sleep(3 * time.Second)
-		case <-time.After(20 * time.Second):
+		case <-time.After(30 * time.Second):
 		}
 		logged := make(chan struct{})
 		go func() {
