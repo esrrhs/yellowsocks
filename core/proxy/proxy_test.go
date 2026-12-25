@@ -20,6 +20,58 @@ import (
 	"github.com/esrrhs/yellowsocks/core/stats"
 )
 
+// closeRecorderConn records Close calls without needing a real connection;
+// only Close is exercised by the UDP association registry.
+type closeRecorderConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *closeRecorderConn) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+// A burst of UDP ASSOCIATE requests must not be able to accumulate unbounded
+// relay sockets: the cap evicts the oldest association (closing its client
+// connection so its handler unwinds) and always admits the newest one.
+func TestUDPAssociationCapEvictsOldest(t *testing.T) {
+	s := NewSocks5Server(Socks5Config{ListenAddr: "127.0.0.1:0"})
+	conns := make([]*closeRecorderConn, 0, maxUDPAssociations)
+	assocs := make([]*udpAssociation, 0, maxUDPAssociations)
+	for i := 0; i < maxUDPAssociations; i++ {
+		c := &closeRecorderConn{}
+		conns = append(conns, c)
+		assocs = append(assocs, s.registerUDPAssociation(c))
+	}
+	for i, c := range conns {
+		if c.closed.Load() {
+			t.Fatalf("association %d was evicted before the cap was reached", i)
+		}
+	}
+	freshConn := &closeRecorderConn{}
+	fresh := s.registerUDPAssociation(freshConn)
+	if !conns[0].closed.Load() {
+		t.Fatal("oldest association was not evicted at the cap")
+	}
+	for i := 1; i < len(conns); i++ {
+		if conns[i].closed.Load() {
+			t.Fatalf("non-oldest association %d was evicted", i)
+		}
+	}
+	if freshConn.closed.Load() {
+		t.Fatal("newly admitted association was closed")
+	}
+	s.unregisterUDPAssociation(assocs[0]) // already evicted: must be harmless
+	s.unregisterUDPAssociation(fresh)
+	s.udpMu.Lock()
+	n := len(s.udpAssocs)
+	s.udpMu.Unlock()
+	if n != maxUDPAssociations-1 {
+		t.Fatalf("tracked associations = %d, want %d", n, maxUDPAssociations-1)
+	}
+}
+
 type mockUpstream struct {
 	addr string
 }
@@ -394,6 +446,92 @@ func TestSocks5UDPDirectEvenWhenRouteSaysProxy(t *testing.T) {
 	}
 	if string(got) != string(payload) {
 		t.Fatalf("echo = %q, want %q", got, payload)
+	}
+}
+
+// Broadcast destinations must be dropped, never dialed: in TUN mode the send
+// follows the takeover route back into the adapter, the capture forwards it into
+// the relay again, and the loop exhausts the machine's UDP port range (DNS
+// included) within seconds. The association must stay usable afterwards.
+func TestSocks5UDPDropsBroadcastDestination(t *testing.T) {
+	udpEcho, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatalf("udp echo listen failed: %v", err)
+	}
+	defer udpEcho.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, rAddr, err := udpEcho.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = udpEcho.WriteToUDP(buf[:n], rAddr)
+		}
+	}()
+	echoHost, echoPortStr, _ := net.SplitHostPort(udpEcho.LocalAddr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+
+	s5 := NewSocks5Server(Socks5Config{
+		ListenAddr: "127.0.0.1:0",
+		Policy:     route.NewDefault(),
+	})
+	if err := s5.Start(); err != nil {
+		t.Fatalf("s5 start failed: %v", err)
+	}
+	defer s5.Stop()
+
+	cc, err := net.DialTCP("tcp", nil, mustTCPAddr(t, s5.Addr().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	if err := network.Sock5Handshake(cc, 5000, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	relayAddrStr, err := network.Sock5SetUDPRequest(cc, "0.0.0.0", 0, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayUDP, err := net.ResolveUDPAddr("udp", relayAddrStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	// The NetBIOS broadcast that used to fuel the loop.
+	bad, err := network.Sock5PackUDP("169.254.255.255", 137, []byte("name query"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WriteToUDP(bad, relayUDP); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte("after the broadcast")
+	pkt, err := network.Sock5PackUDP(echoHost, echoPort, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WriteToUDP(pkt, relayUDP); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 65535)
+	n, _, err := client.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("association wedged by the broadcast datagram: %v", err)
+	}
+	_, _, got, err := network.Sock5UnpackUDP(buf[:n])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("echo = %q, want %q (broadcast must not be relayed)", got, payload)
 	}
 }
 

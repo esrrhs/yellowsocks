@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"encoding/binary"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,57 @@ import (
 	"time"
 
 	"github.com/esrrhs/yellowsocks/core/stats"
+)
+
+// The slow-start gate relies on its raw DNS probe: a minimal recursive A
+// query, and a reply is accepted only when the ID matches, rcode is 0 and at
+// least one answer is present.
+func TestDirectDNSReady(t *testing.T) {
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("mock DNS listen: %v", err)
+	}
+	defer pc.Close()
+
+	queryErr := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 512)
+		n, addr, err := pc.ReadFromUDP(buf)
+		if err != nil {
+			queryErr <- err
+			return
+		}
+		if n < 12 {
+			queryErr <- errShortQuery
+			return
+		}
+		id := binary.BigEndian.Uint16(buf[0:2])
+		want := buildDNSQuery(id, "www.baidu.com")
+		if n != len(want) || string(buf[:n]) != string(want) {
+			queryErr <- errBadQuery
+			return
+		}
+		queryErr <- nil
+		reply := make([]byte, 12)
+		copy(reply, buf[:12])
+		reply[2], reply[3] = 0x81, 0x80           // QR + RD + RA, rcode 0
+		binary.BigEndian.PutUint16(reply[6:8], 1) // ANCOUNT=1
+		reply = append(reply, buf[12:n]...)       // echo the question
+		reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4)
+		_, _ = pc.WriteToUDP(reply, addr)
+	}()
+
+	if err := directDNSReady(pc.LocalAddr().String()); err != nil {
+		t.Fatalf("directDNSReady: %v", err)
+	}
+	if err := <-queryErr; err != nil {
+		t.Fatalf("query check: %v", err)
+	}
+}
+
+var (
+	errShortQuery = &net.AddrError{Err: "short DNS query", Addr: ""}
+	errBadQuery   = &net.AddrError{Err: "unexpected DNS query encoding", Addr: ""}
 )
 
 // useTempConfigDir redirects os.UserConfigDir (AppData on Windows, HOME on

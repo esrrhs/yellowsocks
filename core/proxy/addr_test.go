@@ -23,6 +23,40 @@ func TestAddrIP(t *testing.T) {
 // IP literal, forcing addrIP down its nil-return branch.
 type unparseableAddr struct{}
 
+// The direct UDP relay must never dial broadcast, multicast or link-local
+// destinations: under TUN mode the send follows the takeover route back into
+// the adapter and the capture loops it into the relay again, exhausting the
+// machine's UDP ports (and with them DNS) within seconds.
+func TestNonRelayableUDPIP(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"169.254.255.255", true}, // NetBIOS broadcast, the classic loop trigger
+		{"169.254.0.1", true},     // link-local unicast
+		{"255.255.255.255", true}, // limited broadcast
+		{"224.0.0.251", true},     // mDNS
+		{"239.255.255.250", true}, // SSDP
+		{"0.0.0.0", true},
+		{"1.1.1.1", false},
+		{"223.5.5.5", false},
+		{"192.168.0.103", false},
+		{"192.168.0.255", false}, // subnet broadcast keeps its physical route
+		{"198.18.0.3", false},    // fake-ip is dropped by the DNS check instead
+		{"::1", false},
+		{"ff02::1", true},
+		{"fe80::1", true},
+	}
+	for _, tc := range cases {
+		if got := nonRelayableUDPIP(net.ParseIP(tc.ip)); got != tc.want {
+			t.Errorf("nonRelayableUDPIP(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+	if nonRelayableUDPIP(nil) {
+		t.Error("nonRelayableUDPIP(nil) = true, want false")
+	}
+}
+
 func (unparseableAddr) Network() string { return "tcp" }
 func (unparseableAddr) String() string  { return "not-an-address" }
 

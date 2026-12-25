@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/esrrhs/yellowsocks/core/netdial"
 )
@@ -47,6 +48,45 @@ func addrString(a net.Addr) string {
 		return ""
 	}
 	return a.String()
+}
+
+// nonRelayableUDPIP reports whether ip is a destination the direct UDP relay
+// must drop instead of dialing it.
+//
+// The relay's sockets are pinned to the physical interface with IP_UNICAST_IF,
+// but that option only steers unicast routing: a broadcast or multicast
+// datagram still follows the routing table, which in TUN mode points back into
+// the virtual adapter. The capture then forwards the same datagram into the
+// relay again, the relay sends it again, and the feedback loop consumes the
+// machine's whole UDP ephemeral port range within seconds. Once the ports are
+// gone UDP/53 fails as well, so every application looks offline. The classic
+// trigger is NetBIOS name resolution to 169.254.255.255:137/:138, which Windows
+// broadcasts periodically.
+//
+// None of these destinations can mean anything through a TUN-captured relay
+// anyway: they are scoped to a local link the tunnel is not part of.
+func nonRelayableUDPIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast()
+	}
+	switch {
+	case v4[0] == 0:
+		// 0.0.0.0/8: "this network", never a real peer.
+		return true
+	case v4[0] == 169 && v4[1] == 254:
+		// 169.254.0.0/16 link-local, including the 169.254.255.255 broadcast
+		// NetBIOS name resolution uses.
+		return true
+	case v4[0] >= 224:
+		// 224.0.0.0/4 multicast and 240.0.0.0/4 reserved (which contains
+		// 255.255.255.255).
+		return true
+	}
+	return false
 }
 
 // listenUDPFor opens a socket that can send to host. IPv6 literals use udp6
@@ -134,6 +174,15 @@ func sameUDPAddr(a, b *net.UDPAddr) bool {
 // without the limit one client could exhaust the process's file descriptors.
 const maxDirectUDPSessions = 256
 
+// maxGlobalDirectUDPSessions bounds outbound direct UDP sockets across every
+// association. One association can name up to maxDirectUDPSessions targets, so
+// the per-association cap alone cannot keep the process inside the OS's
+// ephemeral UDP port budget (Windows exposes 16384 ports; exhaustion breaks
+// DNS as well and looks like a total network outage).
+const maxGlobalDirectUDPSessions = 2048
+
+var globalDirectUDPSessions atomic.Int64
+
 // directUDPSession is one outbound socket plus the single endpoint its
 // target resolved to. The endpoint is resolved once on creation and shared by
 // every send and the reply filter for the whole association, so a round-robin
@@ -170,8 +219,13 @@ func (r *directUDPRegistry) get(targetAddr string) (sess *directUDPSession, fres
 	if err != nil {
 		return nil, false, err
 	}
+	if n := globalDirectUDPSessions.Add(1); n > maxGlobalDirectUDPSessions {
+		globalDirectUDPSessions.Add(-1)
+		return nil, false, fmt.Errorf("too many direct UDP sessions (%d global cap)", maxGlobalDirectUDPSessions)
+	}
 	c, err := listenUDPFor(addr.IP.String())
 	if err != nil {
+		globalDirectUDPSessions.Add(-1)
 		return nil, false, err
 	}
 	sess = &directUDPSession{conn: c, addr: addr}
@@ -185,6 +239,7 @@ func (r *directUDPRegistry) closeAll() {
 	defer r.mu.Unlock()
 	for _, s := range r.sessions {
 		_ = s.conn.Close()
+		globalDirectUDPSessions.Add(-1)
 	}
 	r.sessions = map[string]*directUDPSession{}
 }

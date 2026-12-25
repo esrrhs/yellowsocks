@@ -700,8 +700,16 @@ func (m *tunManager) startWatchdog(params TunParams) {
 	}()
 }
 
+// pipelineProbe fetches probeURL on a fresh connection (no keep-alive), so
+// every probe re-exercises DNS instead of reusing an earlier socket.
 func pipelineProbe() error {
-	client := &http.Client{Timeout: 8 * time.Second}
+	tr := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		ForceAttemptHTTP2: false,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 8 * time.Second, Transport: tr}
 	resp, err := client.Get(probeURL)
 	if err != nil {
 		return err

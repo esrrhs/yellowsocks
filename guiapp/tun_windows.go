@@ -249,6 +249,44 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		return fmt.Errorf("prepare wintun.dll: %w", err)
 	}
 
+	// 1b. Pin every engine dial to the physical adapter BEFORE the capture
+	// point exists.
+	//
+	// wintun leaves its adapter device behind between processes, so at this
+	// point the adapter may still carry the previous run's 198.18.0.1 address,
+	// resolver and takeover routes. The tun2socks stack starts reading from it
+	// during step 2 and Windows immediately sends it DNS queries (the adapter
+	// resolver still points at 223.5.5.5). With no interface pin those queries
+	// are sent back through the takeover route into the adapter, captured
+	// again, and every round trip allocates a fresh UDP flow — a feedback loop
+	// that exhausts the machine's UDP port space (and with it DNS) before the
+	// bring-up below ever reaches the pinning step. Setting the pin first makes
+	// the relay's very first socket leave through the physical NIC.
+	excludeLUID, _ := luidByName(tunAdapterName)
+	m.physIfIdx, m.physGw, perr = physicalDefaultRoute(excludeLUID)
+	if perr != nil {
+		m.teardownLocked()
+		return fmt.Errorf("find physical default route: %w", perr)
+	}
+	m.physLUID, perr = wgwinipcfg.LUIDFromIndex(m.physIfIdx)
+	if perr != nil {
+		m.teardownLocked()
+		return fmt.Errorf("resolve physical interface LUID: %w", perr)
+	}
+	netdial.SetBindInterface(m.physIfIdx)
+
+	// 1c. Clear what a previous run left on the adapter device, still before
+	// the stack reads from it. A surviving address, resolver or takeover route
+	// makes Windows route traffic into a pipeline that is not built yet; the
+	// bring-up below installs all three again, so nothing here is needed for
+	// this run.
+	if excludeLUID != 0 {
+		family := wgwinipcfg.AddressFamily(windows.AF_INET)
+		_ = excludeLUID.FlushRoutes(family)
+		_ = excludeLUID.FlushIPAddresses(family)
+		_ = excludeLUID.FlushDNS(family)
+	}
+
 	// 2. The tun2socks engine creates the wintun adapter itself, the gvisor
 	// stack, and forwards every captured flow into the engine's SOCKS5
 	// inbound — the same proxy Clash Verge's kernel forwards into.
@@ -264,8 +302,8 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	// it makes toggling instant instead of a full adapter rebuild.
 	if !m.stackUp.Load() {
 		tun2socks_engine.Insert(&tun2socks_engine.Key{
-			Device:     "tun://" + tunAdapterName,
-			Proxy:      "socks5://" + params.Socks5Addr,
+			Device: "tun://" + tunAdapterName,
+			Proxy:  "socks5://" + params.Socks5Addr,
 			// tun2socks logs one "[UDP] src <-> dst" info line per flow at
 			// info level, which grows the captured stderr file by hundreds
 			// of KB/min under real traffic. Warn keeps dial failures and
@@ -476,20 +514,9 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	recoverDNSState()
 	m.overridePhysicalDNS(tunLUID)
 
-	// 9. Pin the engine's own dials (direct relays, DNS upstreams,
-	// upstream sockets) to the physical adapter: without the bind they
-	// would follow the takeover routes back into the TUN and loop.
-	m.physIfIdx, m.physGw, perr = physicalDefaultRoute(tunLUID)
-	if perr != nil {
-		m.teardownLocked()
-		return fmt.Errorf("find physical default route: %w", perr)
-	}
-	m.physLUID, perr = wgwinipcfg.LUIDFromIndex(m.physIfIdx)
-	if perr != nil {
-		m.teardownLocked()
-		return fmt.Errorf("resolve physical interface LUID: %w", perr)
-	}
-	netdial.SetBindInterface(m.physIfIdx)
+	// 9. The engine's dials were pinned to the physical adapter in step 1b,
+	// before the capture point could see a single packet, so there is nothing
+	// left to pin here.
 
 	// 10. /32 exceptions for the proxy's own upstream servers: the SPP
 	// library dials from code where no socket option can be injected, so
@@ -855,10 +882,28 @@ func (m *tunManager) startWatchdog(params TunParams) {
 			}
 		}
 
+		// soakProbe demands both halves of the domestic path: a fresh HTTPS
+		// fetch (a brand-new connection each time, so DNS and TCP are really
+		// re-exercised instead of riding a keep-alive socket) and a fresh
+		// resolution of a proxied name, which must come back from the fake-ip
+		// pool. The second check catches a dead :53 hijack that a keep-alive
+		// HTTP probe would silently mask.
+		soakProbe := func() error {
+			if err := pipelineProbe(); err != nil {
+				return err
+			}
+			if _, err := resolveProxiedFakeIP(); err != nil {
+				return fmt.Errorf("DNS hijack probe: %w", err)
+			}
+			return nil
+		}
+
 		// Soak: give the stack a moment, then demand a working pipeline.
-		// Default soak probes at ~3s and ~6s; a params.Soak deadline keeps
-		// the adapter up longer (diagnostics) before rolling back.
-		deadline := 6 * time.Second
+		// A freshly booted machine can take longer than a few seconds to
+		// settle, so the default window allows several attempts; rolling back
+		// stays the fallback when nothing works. A params.Soak override keeps
+		// the adapter up longer (diagnostics).
+		deadline := 18 * time.Second
 		interval := 3 * time.Second
 		if params.Soak > 0 {
 			deadline = params.Soak
@@ -874,7 +919,7 @@ func (m *tunManager) startWatchdog(params TunParams) {
 			if stale() {
 				return
 			}
-			err := pipelineProbe()
+			err := soakProbe()
 			if err == nil {
 				lastErr, verified = nil, true
 				break
@@ -906,7 +951,9 @@ func (m *tunManager) startWatchdog(params TunParams) {
 		// means "no internet" while the machine is still online, which is the
 		// failure users actually report. It is reported, never rolled back —
 		// tearing the adapter down would not bring the upstream back, and it
-		// would take the working domestic path with it.
+		// would take the working domestic path with it. A broken DNS hijack is
+		// different: it breaks name resolution for every application, so it is
+		// rolled back like a dead pipeline.
 		if !systemBusy() {
 			if err := proxiedProbe(); err != nil {
 				loggo.Warn("[TUN] watchdog: proxied path not working yet: %v", err)
@@ -914,6 +961,7 @@ func (m *tunManager) startWatchdog(params TunParams) {
 		}
 
 		failures := 0
+		dnsFailures := 0
 		proxyFailures := 0
 		for {
 			time.Sleep(15 * time.Second)
@@ -931,33 +979,56 @@ func (m *tunManager) startWatchdog(params TunParams) {
 					continue
 				}
 				failures++
+				loggo.Warn("[TUN] watchdog: fresh pipeline probe failed (%d/3): %v", failures, err)
 				if failures >= 3 {
 					rollback(fmt.Sprintf("pipeline dead: %v", err))
 					return
 				}
+				continue
+			}
+			failures = 0
+			if systemBusy() {
+				continue
+			}
+			fake, derr := resolveProxiedFakeIP()
+			if derr != nil {
+				dnsFailures++
+				loggo.Warn("[TUN] watchdog: DNS hijack probe failed (%d/3): %v", dnsFailures, derr)
+				if dnsFailures >= 3 {
+					rollback(fmt.Sprintf("DNS hijack dead: %v", derr))
+					return
+				}
+				continue
+			}
+			dnsFailures = 0
+			if systemBusy() {
+				continue
+			}
+			if err := proxiedDial(fake); err != nil {
+				proxyFailures++
+				if proxyFailures%4 == 1 {
+					loggo.Warn("[TUN] proxied path failing (domestic and DNS are fine): %v", err)
+				}
 			} else {
-				failures = 0
-				if systemBusy() {
-					continue
-				}
-				if err := proxiedProbe(); err != nil {
-					proxyFailures++
-					if proxyFailures%4 == 1 {
-						loggo.Warn("[TUN] proxied path failing (domestic still fine): %v", err)
-					}
-				} else {
-					proxyFailures = 0
-				}
+				proxyFailures = 0
 			}
 		}
 	}()
 }
 
-// pipelineProbe fetches probeURL with no proxy: the request crosses TUN
-// capture, the DNS hijack, the handler, the engine inbound and a bound
-// direct dial — exactly the path a real user request takes.
+// pipelineProbe fetches probeURL with no proxy over a brand-new connection:
+// the request crosses TUN capture, the DNS hijack, the handler, the engine
+// inbound and a bound direct dial — exactly the path a real user request
+// takes. Keep-alives are disabled on purpose: a reused socket would stop
+// re-exercising DNS and mask a dead resolver while still reporting success.
 func pipelineProbe() error {
-	client := &http.Client{Timeout: 8 * time.Second}
+	tr := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		ForceAttemptHTTP2: false,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 8 * time.Second, Transport: tr}
 	resp, err := client.Get(probeURL)
 	if err != nil {
 		return err
@@ -966,15 +1037,14 @@ func pipelineProbe() error {
 	return nil
 }
 
-// proxiedProbe walks the foreign path: resolve a proxied name (which must
-// come back from the fake-ip pool, proving the DNS hijack is in effect) and
-// connect to the fake address, which the engine translates back to the domain
-// and forwards to the upstream. No HTTP: the TLS payload is not what is under
-// test, and a 443 connect is the cheapest proof the relay works.
-func proxiedProbe() error {
+// resolveProxiedFakeIP resolves a proxied name (which must come back from the
+// fake-ip pool, proving the DNS hijack is in effect). Go's Windows resolver
+// sends its own fresh UDP query instead of reading the OS cache, so a cached
+// answer cannot hide a hijack that stopped answering.
+func resolveProxiedFakeIP() (net.IP, error) {
 	ips, err := net.LookupIP(probeProxyHost)
 	if err != nil {
-		return fmt.Errorf("resolve %s: %w", probeProxyHost, err)
+		return nil, fmt.Errorf("resolve %s: %w", probeProxyHost, err)
 	}
 	var fake net.IP
 	for _, ip := range ips {
@@ -984,14 +1054,31 @@ func proxiedProbe() error {
 		}
 	}
 	if fake == nil {
-		return fmt.Errorf("%s did not resolve to a fake address (%v): DNS hijack not in effect", probeProxyHost, ips)
+		return nil, fmt.Errorf("%s did not resolve to a fake address (%v): DNS hijack not in effect", probeProxyHost, ips)
 	}
+	return fake, nil
+}
+
+// proxiedDial connects to a fake address returned by resolveProxiedFakeIP:
+// the engine translates it back to the domain and forwards it to the upstream.
+// No HTTP: the TLS payload is not what is under test, and a 443 connect is the
+// cheapest proof the relay works.
+func proxiedDial(fake net.IP) error {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(fake.String(), "443"), 6*time.Second)
 	if err != nil {
 		return fmt.Errorf("connect to fake %s: %w", fake, err)
 	}
 	_ = conn.Close()
 	return nil
+}
+
+// proxiedProbe walks the foreign path end to end.
+func proxiedProbe() error {
+	fake, err := resolveProxiedFakeIP()
+	if err != nil {
+		return err
+	}
+	return proxiedDial(fake)
 }
 
 // ensureWintunDLL puts the embedded wintun.dll where the standalone wintun

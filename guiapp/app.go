@@ -123,6 +123,11 @@ type App struct {
 	tunWanted            bool   // TUN mode intent, persisted in settings.json
 	tunActive            bool   // the virtual adapter is up and capturing traffic
 	tunErr               string // last TUN failure, surfaced in the UI
+	// startedAt is the process start time; the TUN slow-start settle only
+	// applies to the first bring-up of a freshly started process.
+	startedAt         time.Time
+	tunStartupSettled bool // the one-time startup settle already ran
+	tunStopping       bool // StopEngine is tearing the engine/TUN down
 	// tunRetries counts automatic rebuild attempts since the last success.
 	// A failure schedules the next attempt with exponential backoff; only
 	// exhausting the ladder hands the problem back to a manual click.
@@ -195,6 +200,7 @@ func NewApp() *App {
 		shutdownDone:    make(chan struct{}),
 		probeKick:       make(chan struct{}, 1),
 		processResolver: newProcessResolver(nil, nil),
+		startedAt:       time.Now(),
 	}
 	// The resolver needs the live TUN state to pick its lookup strategy; the
 	// closure is safe to set after construction because it only fires once
@@ -372,6 +378,7 @@ func (a *App) StartEngine() error {
 	a.engine = engine
 	a.lastCfg = cfg
 	a.running = true
+	a.tunStopping = false
 	a.lifetimeDomainsAt = time.Time{}
 	a.lifetimeDomainsLimit = 0
 	a.emitStatusLocked(nil)
@@ -404,6 +411,12 @@ func (a *App) StartEngine() error {
 
 // StopEngine stops the proxy engine. Safe to call when it is not running.
 func (a *App) StopEngine() error {
+	// Unblock a TUN bring-up parked in the slow-start network wait before
+	// waiting for tunApplyMu: otherwise stopping the engine could sit behind
+	// the full readiness timeout.
+	a.mu.Lock()
+	a.tunStopping = true
+	a.mu.Unlock()
 	// The TUN stack forwards into the engine inbound and holds references
 	// to its addresses: always bring it down before the engine.
 	a.tunApplyMu.Lock()
@@ -412,6 +425,7 @@ func (a *App) StopEngine() error {
 	a.tunApplyMu.Unlock()
 	a.mu.Lock()
 	a.tunActive = false
+	a.tunStopping = false
 	defer a.mu.Unlock()
 	if !a.running {
 		return nil
@@ -574,9 +588,12 @@ func (a *App) SetTunMode(on bool) error {
 // watchdog was actually right to roll back. Only after the ladder runs out
 // does the failure land in the chip as a manual retry.
 const (
-	tunRetryMax  = 4
-	tunRetryBase = 5 * time.Second
-	tunRetryCap  = 60 * time.Second
+	tunRetryMax = 5
+	// Each retry re-runs the network-ready gate, so backing off generously
+	// costs no connectivity (TUN stays off) and avoids toggling the adapter
+	// while the machine is still settling after boot.
+	tunRetryBase = 15 * time.Second
+	tunRetryCap  = 2 * time.Minute
 )
 
 const (
@@ -700,6 +717,11 @@ func (a *App) applyTun() error {
 	a.mu.Lock()
 	alreadyActive := a.tunActive
 	a.mu.Unlock()
+	if alreadyActive && tunIsActive() {
+		// A concurrent caller (autostart, retry timer, user toggle) already
+		// finished the bring-up while this call waited on tunApplyMu.
+		return nil
+	}
 	if !alreadyActive && tunIsActive() {
 		// The adapter outlived a previous GUI (the helper is a daemon). Rebuild
 		// it instead of adopting it: fake-IP mappings live in the old engine
@@ -761,6 +783,26 @@ func (a *App) applyTun() error {
 		return handoverErr
 	}
 
+	// Slow-start gate: never install takeover routes before the physical
+	// network can resolve names, and let a freshly started app settle first.
+	// While this waits (or fails), the machine stays on its normal path.
+	if err := a.waitForTUNReady(cfg); err != nil {
+		if errors.Is(err, errTunWaitCanceled) {
+			loggo.Info("[GUI] TUN bring-up cancelled while waiting for the network")
+			return err
+		}
+		loggo.Warn("[GUI] TUN bring-up postponed: %v", err)
+		a.mu.Lock()
+		if a.tunWanted && !a.quitting {
+			a.tunErr = err.Error()
+		}
+		a.mu.Unlock()
+		a.emitStatus()
+		a.restoreSystemProxyAfterTun()
+		a.scheduleTunRetry(err.Error())
+		return err
+	}
+
 	params := a.tunParamsFrom(cfg)
 	params.Soak = tunWatchdogSoak
 	loggo.Info("[GUI] applyTun: tunWatchdogSoak=%v active-before=%v euid=%d", tunWatchdogSoak, tunIsActive(), os.Geteuid())
@@ -771,6 +813,9 @@ func (a *App) applyTun() error {
 		a.tunErr = err.Error()
 		a.mu.Unlock()
 		a.emitStatus()
+		// A failed bring-up (the guard may have unwound it) must not leave
+		// the OS proxy withdrawn for a TUN that is not up.
+		a.restoreSystemProxyAfterTun()
 		// A guard cancellation has already armed a retry through OnRollback;
 		// arming another would burn two rungs of the ladder for one failure.
 		if !errors.Is(err, errTunBringUpCanceled) {
@@ -840,6 +885,35 @@ func (a *App) disableTUNDNS() {
 	}
 }
 
+// restoreSystemProxyAfterTun re-registers the OS proxy (when the user wants
+// it) after a failed bring-up or watchdog rollback withdrew it for TUN. Without
+// this, a rolled-back TUN leaves both the adapter and the system proxy off.
+func (a *App) restoreSystemProxyAfterTun() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.sysProxyWanted || !a.running || a.sysProxyActive || a.tunActive {
+		return
+	}
+	if err := a.applySystemProxyLocked(true); err != nil {
+		loggo.Warn("[GUI] restore system proxy after TUN rollback: %s", err.Error())
+	}
+}
+
+// handleTunRollback is the single recovery path shared by the platform
+// watchdog and the adapter-disappeared poller. It flips the state off, gives
+// the machine its normal DNS/proxy path back, and only then schedules a slow
+// automatic rebuild.
+func (a *App) handleTunRollback(reason string) {
+	a.disableTUNDNS()
+	a.mu.Lock()
+	a.tunActive = false
+	a.tunErr = reason
+	a.mu.Unlock()
+	a.emitStatus()
+	a.restoreSystemProxyAfterTun()
+	a.scheduleTunRetry(reason)
+}
+
 // tunParamsFrom collects the engine endpoints the TUN stack forwards into
 // plus the upstream IPs that need physical-gateway escape routes.
 // tunHealthLoop mirrors the helper's watchdog state into the UI. It stops as
@@ -856,26 +930,12 @@ func (a *App) tunHealthLoop() {
 		if tunIsActive() {
 			continue
 		}
-		a.mu.Lock()
-		a.tunActive = false
-		a.tunErr = "watchdog rollback: the privileged adapter went away"
-		wantedProxy, running := a.sysProxyWanted, a.running
-		a.mu.Unlock()
-		a.disableTUNDNS()
-		a.emitStatus()
 		loggo.Error("[GUI] TUN adapter disappeared (helper watchdog rollback)")
 		// The adapter was withdrawn without a user action, and bringing TUN up
-		// had withdrawn the system proxy. Leaving both off would send all
-		// traffic direct with no visible reason — the machine simply stops
-		// proxying. Restore the registered intent first, then let the retry
-		// ladder rebuild the adapter; a successful rebuild withdraws the
-		// system proxy again.
-		if wantedProxy && running {
-			if err := a.SetSystemProxy(true); err != nil {
-				loggo.Warn("[GUI] restore system proxy after TUN rollback: %s", err.Error())
-			}
-		}
-		a.scheduleTunRetry("watchdog rollback")
+		// had withdrawn the system proxy. The shared recovery path restores
+		// the normal path first, then lets the slow retry ladder rebuild the
+		// adapter; a successful rebuild withdraws the system proxy again.
+		a.handleTunRollback("watchdog rollback: the privileged adapter went away")
 		return
 	}
 }
@@ -928,13 +988,7 @@ func (a *App) tunParamsFrom(cfg core.EngineConfig) TunParams {
 	// chip only checks that it is set), so it stays in English: anything that
 	// reaches the screen comes from the catalogue.
 	params.OnRollback = func(reason string) {
-		a.disableTUNDNS()
-		a.mu.Lock()
-		a.tunActive = false
-		a.tunErr = "watchdog rollback: " + reason
-		a.mu.Unlock()
-		a.emitStatus()
-		a.scheduleTunRetry("watchdog rollback: " + reason)
+		a.handleTunRollback("watchdog rollback: " + reason)
 	}
 	return params
 }

@@ -77,6 +77,21 @@ type Socks5Config struct {
 	ProcessResolver ProcessResolver
 }
 
+// maxUDPAssociations bounds concurrent SOCKS5 UDP ASSOCIATE sessions. Each one
+// owns a relay socket plus at least one direct socket, and tun2socks mirrors it
+// with a local UDP socket per captured flow; an unbounded burst of flows (P2P
+// downloads are the usual source) drains the OS ephemeral UDP port range and
+// takes DNS down with it. The oldest association is evicted first so a fresh
+// DNS flow is always admitted.
+const maxUDPAssociations = 512
+
+// udpAssociation tracks one live UDP ASSOCIATE so the server can evict the
+// oldest one when the cap is reached.
+type udpAssociation struct {
+	client net.Conn
+	seq    uint64
+}
+
 // Socks5Server provides inbound SOCKS5 proxy supporting TCP and UDP with smart routing
 type Socks5Server struct {
 	cfg      Socks5Config
@@ -84,6 +99,52 @@ type Socks5Server struct {
 	mu       sync.Mutex
 	closed   bool
 	stopCh   chan struct{}
+
+	udpMu           sync.Mutex
+	udpAssocs       map[*udpAssociation]struct{}
+	udpSeq          uint64
+	udpEvictions    atomic.Uint64
+	udpSessionDenys atomic.Uint64
+}
+
+// registerUDPAssociation admits a new UDP association, evicting the oldest one
+// when the cap is reached. Eviction closes the victim's client TCP connection,
+// which unwinds its handler: the relay socket and every direct session socket
+// it owned are closed by that handler's defers.
+func (s *Socks5Server) registerUDPAssociation(clientConn net.Conn) *udpAssociation {
+	s.udpMu.Lock()
+	defer s.udpMu.Unlock()
+	if s.udpAssocs == nil {
+		s.udpAssocs = make(map[*udpAssociation]struct{})
+	}
+	if len(s.udpAssocs) >= maxUDPAssociations {
+		var oldest *udpAssociation
+		for a := range s.udpAssocs {
+			if oldest == nil || a.seq < oldest.seq {
+				oldest = a
+			}
+		}
+		if oldest != nil {
+			delete(s.udpAssocs, oldest)
+			_ = oldest.client.Close()
+			if n := s.udpEvictions.Add(1); n == 1 || n%100 == 0 {
+				loggo.Warn("[SOCKS5] UDP association cap %d reached; evicted %d oldest association(s) so far", maxUDPAssociations, n)
+			}
+		}
+	}
+	s.udpSeq++
+	a := &udpAssociation{client: clientConn, seq: s.udpSeq}
+	s.udpAssocs[a] = struct{}{}
+	return a
+}
+
+func (s *Socks5Server) unregisterUDPAssociation(a *udpAssociation) {
+	if a == nil {
+		return
+	}
+	s.udpMu.Lock()
+	delete(s.udpAssocs, a)
+	s.udpMu.Unlock()
 }
 
 // NewSocks5Server creates a new SOCKS5 server instance
@@ -445,6 +506,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 }
 
 func (s *Socks5Server) handleUDPAssociate(clientConn net.Conn, targetHost string, targetPort int) {
+	assoc := s.registerUDPAssociation(clientConn)
+	defer s.unregisterUDPAssociation(assoc)
+
 	// Bind the relay on the client connection's address family. gohome's
 	// SOCKS reply encoder writes ATYP IPv6 when bnd is an IPv6 address.
 	relayConn, bndAddr, err := listenClientUDPRelay(clientConn)
@@ -536,6 +600,16 @@ func (s *Socks5Server) handleUDPAssociate(clientConn net.Conn, targetHost string
 		if s.cfg.DNS != nil && s.cfg.DNS.IsFakeIP(dstHost) {
 			continue
 		}
+		// Broadcast, multicast and link-local destinations are dropped for the
+		// same reason fake-ip targets are: dialing them cannot reach anything
+		// useful through the tunnel, and in TUN mode the send would follow the
+		// takeover route straight back into the adapter, where the capture
+		// feeds it into this relay again. That loop eats the whole system UDP
+		// port range in seconds and takes DNS down with it.
+		if nonRelayableUDPIP(net.ParseIP(dstHost)) {
+			loggo.Debug("[SOCKS5] UDP relay: dropped non-relayable destination %s:%d", dstHost, dstPort)
+			continue
+		}
 		targetAddr := joinDialAddr(dstHost, dstPort)
 
 		// The registry resolves the target once per association and hands
@@ -545,7 +619,12 @@ func (s *Socks5Server) handleUDPAssociate(clientConn net.Conn, targetHost string
 		// would then drop.
 		sess, fresh, err := directSessions.get(targetAddr)
 		if err != nil {
-			loggo.Warn("[SOCKS5] direct UDP session for %s rejected: %v", targetAddr, err)
+			// Rate-limit: a saturated registry would otherwise log one warning
+			// per datagram, flooding the log during exactly the P2P burst this
+			// limit is meant to contain.
+			if n := s.udpSessionDenys.Add(1); n == 1 || n%200 == 0 {
+				loggo.Warn("[SOCKS5] direct UDP session for %s rejected: %v (%d rejected)", targetAddr, err, n)
+			}
 			continue
 		}
 		if fresh {
