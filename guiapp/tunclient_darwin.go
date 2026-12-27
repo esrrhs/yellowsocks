@@ -28,7 +28,7 @@ const (
 	tunHelperSocket    = "/var/run/yellowsocks-tun.sock"
 	tunHelperInstall   = "/Library/PrivilegedHelperTools/" + tunHelperLabel
 	tunHelperPlist     = "/Library/LaunchDaemons/" + tunHelperLabel + ".plist"
-	tunHelperVersion   = "9"
+	tunHelperVersion   = "10"
 	tunHelperCallLimit = 60 * time.Second
 )
 
