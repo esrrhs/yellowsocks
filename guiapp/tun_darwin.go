@@ -44,6 +44,9 @@ import (
 //     port.
 //   - Take-over is the same two half-routes (0.0.0.0/1 + 128.0.0.0/1) plus
 //     host routes for the proxy's own upstreams through the physical gateway.
+//     The engine gets an interface-scoped mirror of the pair, which in turn
+//     needs the physical on-link subnets re-announced inside that scope, or
+//     same-subnet traffic is handed to the gateway instead of the neighbour.
 
 // probeURL / probeProxyHost / fakeIPNet mirror the Windows watchdog constants.
 const probeURL = "https://www.baidu.com"
@@ -94,6 +97,7 @@ type tunManager struct {
 	upstreamRT atomic.Value // []string
 	routesUp   atomic.Bool
 	physScoped atomic.Bool
+	lanRT      atomic.Value // []string: scoped direct routes for on-link subnets
 	// IPv6 capture state, tracked separately because it is best-effort: a
 	// machine without working v6 keeps the v4 tunnel untouched.
 	v6Routes   atomic.Bool
@@ -295,9 +299,10 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	// dials are pinned to the physical NIC (netdial → IP_BOUND_IF). Those
 	// sockets carry an interface scope, so they match this pair (scope=en0)
 	// instead of the unscoped utun routes added below. Without it the engine's
-	// relay/DNS traffic is dragged into the TUN and loops. Unbound application
+	// relay/DNS traffic is dragged into the TUN and loops. Off-link application
 	// traffic never matches an -ifscope route, which is exactly the split
-	// needed: apps are captured, the engine is not.
+	// needed: apps are captured, the engine is not. On-link destinations are the
+	// exception (macOS prefers the scope there), handled by 6c.
 	for _, netPrefix := range tunHalfRoutes {
 		out, e := exec.Command("route", "-n", "add", "-net", netPrefix, gw, "-ifscope", ifName).CombinedOutput()
 		if e != nil && strings.Contains(string(out), "File exists") {
@@ -310,6 +315,32 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		}
 		m.physScoped.Store(true)
 	}
+
+	// 6c. On-link subnet exemption. The pair above has a side effect that is not
+	// obvious: in the IPv4 table an interface-scoped route outranks the physical
+	// interface's own connected subnet route, so a layer-2 neighbour without a
+	// fresh ARP entry is looked up through the /1 mirror and sent to the gateway.
+	// ICMP and the TCP handshake still complete through the router, but payload
+	// flows stall (SSH hangs in the banner exchange, HTTP reads zero bytes).
+	// Re-announce every on-link subnet as a scoped direct route: it is longer
+	// than the /1, so it wins inside the scope, and staying scoped keeps the
+	// unscoped take-over routes that capture applications untouched.
+	var onLink []string
+	for _, cidr := range lanPrefixes4(ifName) {
+		out, e := exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", ifName, "-interface", ifName).CombinedOutput()
+		if e != nil && strings.Contains(string(out), "File exists") {
+			_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", ifName).Run()
+			out, e = exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", ifName, "-interface", ifName).CombinedOutput()
+		}
+		if e != nil {
+			// Not fatal: the tunnel itself works, only same-subnet traffic keeps
+			// taking the gateway detour.
+			loggo.Warn("[TUN] on-link subnet %s exemption: %v: %s", cidr, e, strings.TrimSpace(string(out)))
+			continue
+		}
+		onLink = append(onLink, cidr)
+	}
+	m.lanRT.Store(onLink)
 
 	// 7. Resolver takeover: every service points at one address that the
 	// adapter captures; the engine answers the :53 datagram in-process, so the
@@ -356,8 +387,8 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	m.active.Store(true)
 	m.bringingUp.Store(false)
 	m.stopped.Store(false)
-	loggo.Info("[TUN] %s up (%s/30, MTU %d); physical %s via %s; upstream exceptions: %d",
-		m.name, tunIPv4, tunMTU, ifName, gw, len(upstream))
+	loggo.Info("[TUN] %s up (%s/30, MTU %d); physical %s via %s; upstream exceptions: %d; on-link exemptions: %d",
+		m.name, tunIPv4, tunMTU, ifName, gw, len(upstream), len(onLink))
 	m.startWatchdog(params)
 	return nil
 }
@@ -447,6 +478,12 @@ func (m *tunManager) teardownLocked() {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", ifName).Run()
 		}
 	}
+	if lan, ok := m.lanRT.Swap([]string{}).([]string); ok {
+		ifName, _ := m.physIfName.Load().(string)
+		for _, cidr := range lan {
+			_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", ifName).Run()
+		}
+	}
 	if m.v6Scoped.Swap(false) {
 		if6, _ := m.physIf6.Load().(string)
 		gw6, _ := m.physGw6.Load().(string)
@@ -518,6 +555,12 @@ func (m *tunManager) forceTeardown(reason string) {
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", ifName).Run()
 		}
 	}
+	if lan, ok := m.lanRT.Swap([]string{}).([]string); ok {
+		ifName, _ := m.physIfName.Load().(string)
+		for _, cidr := range lan {
+			_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", ifName).Run()
+		}
+	}
 	if m.v6Scoped.Swap(false) {
 		if6, _ := m.physIf6.Load().(string)
 		gw6, _ := m.physGw6.Load().(string)
@@ -568,6 +611,45 @@ func findUtunByAddress() string {
 		}
 	}
 	return ""
+}
+
+// lanPrefixes4 lists the IPv4 subnets the interface is attached to, i.e. the
+// destinations it can reach at layer 2 without a router.
+func lanPrefixes4(ifName string) []string {
+	ifi, err := net.InterfaceByName(ifName)
+	if err != nil {
+		loggo.Warn("[TUN] inspect interface %s: %v", ifName, err)
+		return nil
+	}
+	addrs, aerr := ifi.Addrs()
+	if aerr != nil {
+		loggo.Warn("[TUN] list addresses of %s: %v", ifName, aerr)
+		return nil
+	}
+	return onLinkPrefixes4(addrs)
+}
+
+// onLinkPrefixes4 keeps the addresses that describe a real IPv4 subnet: a /32
+// carries no neighbours to exempt, and a loopback address never reaches the
+// physical link.
+func onLinkPrefixes4(addrs []net.Addr) []string {
+	var out []string
+	for _, addr := range addrs {
+		ipn, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip4 := ipn.IP.To4()
+		if ip4 == nil || ip4.IsLoopback() {
+			continue
+		}
+		ones, bits := ipn.Mask.Size()
+		if bits != 32 || ones >= 32 {
+			continue
+		}
+		out = append(out, (&net.IPNet{IP: ip4.Mask(ipn.Mask), Mask: ipn.Mask}).String())
+	}
+	return out
 }
 
 // physicalDefaultRoute reads the current IPv4 default route and its gateway.

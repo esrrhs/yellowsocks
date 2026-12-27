@@ -3,6 +3,7 @@
 package guiapp
 
 import (
+	"net"
 	"os"
 	"testing"
 )
@@ -29,5 +30,36 @@ destination: ::
 	}
 	if _, _, ok := parseIPv6DefaultRoute("route: writing to routing socket: not found\n"); ok {
 		t.Fatal("missing default route must report ok=false")
+	}
+}
+
+// The exemption routes only make sense for real IPv4 subnets: a host address
+// has no neighbours, a loopback prefix never reaches the physical link and v6
+// belongs to the separate take-over.
+func TestOnLinkPrefixes4(t *testing.T) {
+	cidr := func(s string) *net.IPNet {
+		ip, n, err := net.ParseCIDR(s)
+		if err != nil {
+			t.Fatalf("parse %s: %v", s, err)
+		}
+		return &net.IPNet{IP: ip, Mask: n.Mask}
+	}
+	addrs := []net.Addr{
+		cidr("192.168.1.7/24"),
+		cidr("169.254.3.4/16"),
+		cidr("10.1.2.3/32"),
+		cidr("127.0.0.1/8"),
+		cidr("fd00::1/64"),
+		cidr("2409:8a55:30d5:ad90::1/64"),
+	}
+	got := onLinkPrefixes4(addrs)
+	want := []string{"192.168.1.0/24", "169.254.0.0/16"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
 	}
 }
