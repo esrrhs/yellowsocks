@@ -94,10 +94,12 @@ func nonRelayableUDPIP(ip net.IP) bool {
 func listenUDPFor(host string) (*net.UDPConn, error) {
 	var conn *net.UDPConn
 	var err error
+	network := "udp4"
 	if ip := net.ParseIP(canonicalHost(host)); ip != nil && ip.To4() == nil {
+		network = "udp6"
 		conn, err = net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0})
 	} else {
-		conn, err = net.ListenUDP("udp", nil)
+		conn, err = net.ListenUDP("udp4", nil)
 	}
 	if err != nil {
 		return nil, err
@@ -105,7 +107,7 @@ func listenUDPFor(host string) (*net.UDPConn, error) {
 	// Direct UDP relays send to arbitrary real targets; under TUN mode the
 	// interface pin keeps those sends off the virtual adapter. The bind is a
 	// no-op unless TUN mode is active.
-	if berr := netdial.BindUDPConn(conn); berr != nil {
+	if berr := netdial.BindUDPConnFamily(conn, network); berr != nil {
 		_ = conn.Close()
 		return nil, berr
 	}

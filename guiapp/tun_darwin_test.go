@@ -63,3 +63,35 @@ func TestOnLinkPrefixes4(t *testing.T) {
 		}
 	}
 }
+
+func TestPhysNetEqual(t *testing.T) {
+	base := physNetSnapshot{
+		ifName: "en0",
+		ifIdx:  14,
+		gw:     "192.168.1.1",
+		lan:    []string{"192.168.1.0/24"},
+		if6:    "en0",
+		gw6:    "fe80::1%en0",
+	}
+	same := base
+	same.lan = []string{"192.168.1.0/24"}
+	if !physNetEqual(base, same) {
+		t.Fatal("identical snapshots must compare equal")
+	}
+	gwChanged := base
+	gwChanged.gw = "192.168.31.1"
+	if physNetEqual(base, gwChanged) {
+		t.Fatal("gateway change must be detected")
+	}
+	lanChanged := base
+	lanChanged.lan = []string{"192.168.31.0/24"}
+	if physNetEqual(base, lanChanged) {
+		t.Fatal("on-link subnet change must be detected")
+	}
+	v6Changed := base
+	v6Changed.gw6 = ""
+	v6Changed.if6 = ""
+	if physNetEqual(base, v6Changed) {
+		t.Fatal("IPv6 default route change must be detected")
+	}
+}

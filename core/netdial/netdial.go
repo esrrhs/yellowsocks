@@ -102,10 +102,19 @@ func DialUDP(laddr, raddr *net.UDPAddr) (*net.UDPConn, error) {
 }
 
 // BindUDPConn applies the interface pin to an already-created (typically
-// unconnected) UDP socket, whose sends would otherwise follow the routing
+// unconnected) IPv4 UDP socket, whose sends would otherwise follow the routing
 // table back into the TUN adapter.
 func BindUDPConn(c *net.UDPConn) error {
-	if BindInterface() == 0 {
+	return BindUDPConnFamily(c, "udp4")
+}
+
+// BindUDPConnFamily applies the interface pin matching network ("udp4"/"udp6")
+// to an already-created UDP socket. Passing the wrong family fails with EINVAL
+// on macOS because IP_BOUND_IF and IPV6_BOUND_IF live on different protocol
+// levels.
+func BindUDPConnFamily(c *net.UDPConn, network string) error {
+	idx := BindInterface()
+	if idx == 0 {
 		return nil
 	}
 	rc, err := c.SyscallConn()
@@ -114,7 +123,7 @@ func BindUDPConn(c *net.UDPConn) error {
 	}
 	var bindErr error
 	err = rc.Control(func(fd uintptr) {
-		bindErr = bindSocketFD(fd)
+		bindErr = bindSocketFDFamily(fd, idx, network)
 	})
 	if err != nil {
 		return err

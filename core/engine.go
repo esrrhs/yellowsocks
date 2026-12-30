@@ -233,6 +233,7 @@ func (e *Engine) Start() error {
 		addDirectHost(n.Server)
 	}
 
+	socks5User, socks5Pass := e.upstream.Socks5Auth()
 	loggo.Info("[Engine] Starting DNS (UDP: %s, DoH: %s, DoT: %s)...",
 		e.cfg.DNSListen, e.cfg.DoHListen, e.cfg.DoTListen)
 	dnsSrv, err := appdns.NewServer(appdns.Config{
@@ -245,6 +246,8 @@ func (e *Engine) Start() error {
 		DirectDNS:     e.cfg.DirectDNS,
 		DirectHosts:   directHosts,
 		Socks5Addr:    e.upstream.Socks5Addr(),
+		Socks5User:    socks5User,
+		Socks5Pass:    socks5Pass,
 		Policy:        e.policyHolder,
 		EnableIPv6:    e.cfg.EnableIPv6,
 		Stats:         e.collector,

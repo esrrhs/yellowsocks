@@ -51,6 +51,8 @@ type Server struct {
 	policy        route.Policy
 	directHosts   map[string]struct{}
 	socks5Addr    string
+	socks5User    string
+	socks5Pass    string
 	udpServer     *dns.Server
 	tcpServer     *dns.Server
 	dotServer     *dns.Server
@@ -110,6 +112,8 @@ type Config struct {
 	DoHURL        string // remote DoH resolver, e.g. https://1.1.1.1/dns-query
 	DirectDNS     string // direct domestic/local DNS, e.g. 1.1.1.1:53 or 8.8.8.8:53
 	Socks5Addr    string // upstream proxy socks5 address
+	Socks5User    string // optional upstream socks5 username
+	Socks5Pass    string // optional upstream socks5 password
 	// Policy decides whether a name resolves locally or remotely. Nil means
 	// every name is resolved through the remote DoH resolver (except literal
 	// private addresses).
@@ -150,6 +154,8 @@ func NewServer(cfg Config) (*Server, error) {
 		policy:        cfg.Policy,
 		directHosts:   make(map[string]struct{}, len(cfg.DirectHosts)),
 		socks5Addr:    cfg.Socks5Addr,
+		socks5User:    cfg.Socks5User,
+		socks5Pass:    cfg.Socks5Pass,
 		enableIPv6:    cfg.EnableIPv6,
 		stats:         cfg.Stats,
 		stopCh:        make(chan struct{}),
@@ -173,7 +179,11 @@ func (s *Server) setupDoHClient() {
 		// The forward dial may reach a remote SOCKS5 upstream directly; the
 		// TUN-mode interface pin keeps it on the physical adapter.
 		boundDialer := netdial.Dialer(5 * time.Second)
-		dialer, err := proxy.SOCKS5("tcp", s.socks5Addr, nil, &boundDialer)
+		var auth *proxy.Auth
+		if s.socks5User != "" || s.socks5Pass != "" {
+			auth = &proxy.Auth{User: s.socks5User, Password: s.socks5Pass}
+		}
+		dialer, err := proxy.SOCKS5("tcp", s.socks5Addr, auth, &boundDialer)
 		if err != nil {
 			loggo.Error("[DNS] Failed to create socks5 dialer for DoH: %v", err)
 		} else if cd, ok := dialer.(proxy.ContextDialer); ok {

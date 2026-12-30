@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
 	tundev "github.com/xjasonlyu/tun2socks/v2/core/device/tun"
+	tlog "github.com/xjasonlyu/tun2socks/v2/log"
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
 	_ "github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
@@ -262,6 +264,11 @@ func (m *tunManager) enable(params TunParams) (err error) {
 
 	// 4. Packet stack: captured TCP/UDP is relayed into the engine's SOCKS5
 	// inbound, where the normal routing, stats and DNS hijack apply.
+	// Match Windows: keep tun2socks at warn level so per-flow info lines do not
+	// bloat yellowsocks-tun-helper.stderr to hundreds of MB.
+	if logger, lerr := tlog.NewLeveled(tlog.WarnLevel); lerr == nil {
+		tlog.SetLogger(logger)
+	}
 	px, perr2 := proxy.Parse(&url.URL{Scheme: "socks5", Host: params.Socks5Addr})
 	if perr2 != nil {
 		m.teardownLocked()
@@ -390,6 +397,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	loggo.Info("[TUN] %s up (%s/30, MTU %d); physical %s via %s; upstream exceptions: %d; on-link exemptions: %d",
 		m.name, tunIPv4, tunMTU, ifName, gw, len(upstream), len(onLink))
 	m.startWatchdog(params)
+	m.startNetworkMonitor(params)
 	return nil
 }
 
@@ -706,6 +714,213 @@ func parseIPv6DefaultRoute(out string) (gw string, ifName string, ok bool) {
 		return "", "", false
 	}
 	return gw, ifName, true
+}
+
+// physNetSnapshot captures the physical routing inputs that the TUN helper's
+// bypass and mirror routes depend on. When Wi-Fi switches or DHCP hands out a
+// new gateway/subnet, these values change and the routes must be refreshed.
+type physNetSnapshot struct {
+	ifName string
+	ifIdx  int
+	gw     string
+	lan    []string
+	if6    string
+	gw6    string
+}
+
+func (s physNetSnapshot) String() string {
+	return fmt.Sprintf("if=%s(idx=%d) gw=%s lan=%v if6=%s gw6=%s",
+		s.ifName, s.ifIdx, s.gw, s.lan, s.if6, s.gw6)
+}
+
+func physNetEqual(a, b physNetSnapshot) bool {
+	if a.ifName != b.ifName || a.ifIdx != b.ifIdx || a.gw != b.gw ||
+		a.if6 != b.if6 || a.gw6 != b.gw6 || len(a.lan) != len(b.lan) {
+		return false
+	}
+	for i := range a.lan {
+		if a.lan[i] != b.lan[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func currentPhysNet() (physNetSnapshot, error) {
+	ifName, ifIdx, gw, err := physicalDefaultRoute()
+	if err != nil {
+		return physNetSnapshot{}, err
+	}
+	lan := lanPrefixes4(ifName)
+	sort.Strings(lan)
+	gw6, if6, ok := physicalDefaultRoute6()
+	if !ok {
+		gw6, if6 = "", ""
+	}
+	return physNetSnapshot{
+		ifName: ifName,
+		ifIdx:  ifIdx,
+		gw:     gw,
+		lan:    lan,
+		if6:    if6,
+		gw6:    gw6,
+	}, nil
+}
+
+func (m *tunManager) snapshotFromStateLocked() physNetSnapshot {
+	ifName, _ := m.physIfName.Load().(string)
+	ifIdx, _ := m.physIfIdx.Load().(int)
+	gw, _ := m.physGw.Load().(string)
+	rawLan, _ := m.lanRT.Load().([]string)
+	lan := append([]string(nil), rawLan...)
+	sort.Strings(lan)
+	if6, _ := m.physIf6.Load().(string)
+	gw6, _ := m.physGw6.Load().(string)
+	return physNetSnapshot{
+		ifName: ifName,
+		ifIdx:  ifIdx,
+		gw:     gw,
+		lan:    lan,
+		if6:    if6,
+		gw6:    gw6,
+	}
+}
+
+// startNetworkMonitor polls the physical default route and refreshes the
+// helper's gateway-scoped, upstream-host, on-link, and IPv6 mirror routes when
+// Wi-Fi or the underlying network changes.
+func (m *tunManager) startNetworkMonitor(params TunParams) {
+	go func() {
+		epoch := m.epoch.Load()
+		stale := func() bool { return m.stopped.Load() || m.epoch.Load() != epoch || !m.active.Load() }
+
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if stale() {
+				return
+			}
+			next, err := currentPhysNet()
+			if err != nil {
+				// Temporarily offline mid-switch: wait for the next tick.
+				continue
+			}
+			if !m.mu.TryLock() {
+				continue
+			}
+			if stale() {
+				m.mu.Unlock()
+				return
+			}
+			cur := m.snapshotFromStateLocked()
+			if !physNetEqual(cur, next) {
+				m.refreshNetworkLocked(params, cur, next)
+			}
+			m.mu.Unlock()
+		}
+	}()
+}
+
+// refreshNetworkLocked updates all physical-gateway-dependent routes in place
+// so TUN mode survives Wi-Fi switches without tearing down utun. Callers hold
+// m.mu.
+func (m *tunManager) refreshNetworkLocked(params TunParams, old, next physNetSnapshot) {
+	loggo.Info("[TUN] physical network changed: %s -> %s; refreshing routes", old, next)
+
+	// 1. Upstream host routes via new gateway.
+	if thru, ok := m.upstreamRT.Load().([]string); ok {
+		for _, ip := range thru {
+			_ = exec.Command("route", "-n", "delete", "-host", ip).Run()
+		}
+	}
+	var upstream []string
+	for _, ipStr := range params.UpstreamIPs {
+		ip := net.ParseIP(ipStr)
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		if out, e := exec.Command("route", "-n", "add", "-host", ip.String(), next.gw).CombinedOutput(); e != nil {
+			loggo.Warn("[TUN] refresh upstream host route %s via %s: %v: %s", ip, next.gw, e, strings.TrimSpace(string(out)))
+			continue
+		}
+		upstream = append(upstream, ip.String())
+	}
+	m.upstreamRT.Store(upstream)
+
+	// 2. IPv4 physical-scoped mirror routes.
+	if m.physScoped.Load() {
+		for _, netPrefix := range tunHalfRoutes {
+			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, old.gw, "-ifscope", old.ifName).Run()
+			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", old.ifName).Run()
+		}
+	}
+	physScopedOK := false
+	for _, netPrefix := range tunHalfRoutes {
+		out, e := exec.Command("route", "-n", "add", "-net", netPrefix, next.gw, "-ifscope", next.ifName).CombinedOutput()
+		if e != nil && strings.Contains(string(out), "File exists") {
+			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", next.ifName).Run()
+			out, e = exec.Command("route", "-n", "add", "-net", netPrefix, next.gw, "-ifscope", next.ifName).CombinedOutput()
+		}
+		if e != nil {
+			loggo.Warn("[TUN] refresh physical-scoped route %s via %s (%s): %v: %s",
+				netPrefix, next.gw, next.ifName, e, strings.TrimSpace(string(out)))
+			continue
+		}
+		physScopedOK = true
+	}
+	m.physScoped.Store(physScopedOK)
+
+	// 3. On-link subnet exemptions.
+	for _, cidr := range old.lan {
+		_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", old.ifName).Run()
+	}
+	var onLink []string
+	for _, cidr := range next.lan {
+		out, e := exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", next.ifName, "-interface", next.ifName).CombinedOutput()
+		if e != nil && strings.Contains(string(out), "File exists") {
+			_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", next.ifName).Run()
+			out, e = exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", next.ifName, "-interface", next.ifName).CombinedOutput()
+		}
+		if e != nil {
+			loggo.Warn("[TUN] refresh on-link subnet %s (%s): %v: %s",
+				cidr, next.ifName, e, strings.TrimSpace(string(out)))
+			continue
+		}
+		onLink = append(onLink, cidr)
+	}
+	m.lanRT.Store(onLink)
+
+	// 4. IPv6 mirror and takeover routes when the v6 default changed.
+	if old.if6 != next.if6 || old.gw6 != next.gw6 {
+		if m.v6Routes.Swap(false) && m.name != "" {
+			for _, netPrefix := range tunHalfRoutes6 {
+				_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-interface", m.name).Run()
+			}
+		}
+		if m.v6Scoped.Swap(false) {
+			for _, netPrefix := range tunHalfRoutes6 {
+				_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, old.gw6, "-ifscope", old.if6).Run()
+				_ = exec.Command("route", "-n", "delete", "-inet6", "-net", netPrefix, "-ifscope", old.if6).Run()
+			}
+		}
+		m.physIf6.Store("")
+		m.physGw6.Store("")
+		if m.name != "" && next.if6 != "" && next.gw6 != "" {
+			if m.prepareIPv6Locked() {
+				if m.addIPv6TakeoverLocked() {
+					loggo.Info("[TUN] IPv6 routes refreshed via %s (%s)", m.name, next.if6)
+				}
+			}
+		}
+	}
+
+	m.physIfName.Store(next.ifName)
+	m.physIfIdx.Store(next.ifIdx)
+	m.physGw.Store(next.gw)
+	netdial.SetBindInterface(uint32(next.ifIdx))
+	flushDNSCache()
+	loggo.Info("[TUN] routes refreshed: physical %s via %s; upstream exceptions: %d; on-link exemptions: %d",
+		next.ifName, next.gw, len(upstream), len(onLink))
 }
 
 // startWatchdog mirrors the Windows guard: prove the pipeline works shortly

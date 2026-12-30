@@ -11,7 +11,12 @@ func bindControl(index uint32, network string, c syscall.RawConn) error {
 	return nil
 }
 
-// bindSocketFD is a no-op outside Windows; see bindControl.
+// bindSocketFD is a no-op outside Windows/Darwin; see bindControl.
 func bindSocketFD(fd uintptr) error {
+	return nil
+}
+
+// bindSocketFDFamily is a no-op outside Windows/Darwin; see bindControl.
+func bindSocketFDFamily(fd uintptr, index uint32, network string) error {
 	return nil
 }

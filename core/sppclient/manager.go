@@ -1043,9 +1043,14 @@ func (m *Manager) Socks5Addr() string {
 	return m.localSocks5
 }
 
-// Socks5Auth returns empty credentials for local SOCKS5.
+// Socks5Auth returns credentials for the currently picked node (empty for SPP
+// local listeners, configured username/password for socks5 nodes).
 func (m *Manager) Socks5Auth() (string, string) {
-	return "", ""
+	_, user, pass, _, release := m.PickNode()
+	if release != nil {
+		release()
+	}
+	return user, pass
 }
 
 func (m *Manager) stopHealthLoop() {
