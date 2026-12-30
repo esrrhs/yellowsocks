@@ -18,6 +18,10 @@ func tunIsActive() bool { return false }
 
 func (a *App) bindEngineToPhysical() {}
 
+func (a *App) startEnginePinMonitor() {}
+
+func (a *App) stopEnginePinMonitor() {}
+
 func tunShutdownPlatform() error { return nil }
 
 func tunSessionStatsLive() string { return "unsupported" }

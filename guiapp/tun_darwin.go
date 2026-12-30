@@ -824,69 +824,69 @@ func (m *tunManager) startNetworkMonitor(params TunParams) {
 // refreshNetworkLocked updates all physical-gateway-dependent routes in place
 // so TUN mode survives Wi-Fi switches without tearing down utun. Callers hold
 // m.mu.
+//
+// Every step rewrites the existing entry in place (route change) or installs
+// the new entry before dropping the old one. Deleting first — the previous
+// shape — opened a window in which the engine's interface-pinned dials matched
+// the TUN take-over routes instead of the physical bypass, so every dial to the
+// SPP upstream failed with EADDRNOTAVAIL ("can't assign requested address") and
+// two of those took the only channel down.
 func (m *tunManager) refreshNetworkLocked(params TunParams, old, next physNetSnapshot) {
 	loggo.Info("[TUN] physical network changed: %s -> %s; refreshing routes", old, next)
 
-	// 1. Upstream host routes via new gateway.
-	if thru, ok := m.upstreamRT.Load().([]string); ok {
-		for _, ip := range thru {
-			_ = exec.Command("route", "-n", "delete", "-host", ip).Run()
-		}
-	}
+	// 1. Upstream host routes via the new gateway, swapped in place.
 	var upstream []string
 	for _, ipStr := range params.UpstreamIPs {
 		ip := net.ParseIP(ipStr)
 		if ip == nil || ip.To4() == nil {
 			continue
 		}
-		if out, e := exec.Command("route", "-n", "add", "-host", ip.String(), next.gw).CombinedOutput(); e != nil {
-			loggo.Warn("[TUN] refresh upstream host route %s via %s: %v: %s", ip, next.gw, e, strings.TrimSpace(string(out)))
+		if err := routeUpdate("-host", ip.String(), next.gw); err != nil {
+			loggo.Warn("[TUN] refresh upstream host route %s via %s: %v", ip, next.gw, err)
 			continue
 		}
 		upstream = append(upstream, ip.String())
 	}
 	m.upstreamRT.Store(upstream)
 
-	// 2. IPv4 physical-scoped mirror routes.
-	if m.physScoped.Load() {
+	// 2. IPv4 physical-scoped mirror routes. The scope (interface name) is part
+	// of the route key, so when the network moved to another NIC the new pair is
+	// installed first and the stale scope dropped afterwards.
+	if m.physScoped.Load() && next.ifName != old.ifName {
 		for _, netPrefix := range tunHalfRoutes {
+			if err := routeUpdate("-net", netPrefix, next.gw, "-ifscope", next.ifName); err != nil {
+				loggo.Warn("[TUN] refresh physical-scoped route %s via %s (%s): %v", netPrefix, next.gw, next.ifName, err)
+			}
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, old.gw, "-ifscope", old.ifName).Run()
 			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", old.ifName).Run()
 		}
 	}
 	physScopedOK := false
 	for _, netPrefix := range tunHalfRoutes {
-		out, e := exec.Command("route", "-n", "add", "-net", netPrefix, next.gw, "-ifscope", next.ifName).CombinedOutput()
-		if e != nil && strings.Contains(string(out), "File exists") {
-			_ = exec.Command("route", "-n", "delete", "-net", netPrefix, "-ifscope", next.ifName).Run()
-			out, e = exec.Command("route", "-n", "add", "-net", netPrefix, next.gw, "-ifscope", next.ifName).CombinedOutput()
-		}
-		if e != nil {
-			loggo.Warn("[TUN] refresh physical-scoped route %s via %s (%s): %v: %s",
-				netPrefix, next.gw, next.ifName, e, strings.TrimSpace(string(out)))
+		if err := routeUpdate("-net", netPrefix, next.gw, "-ifscope", next.ifName); err != nil {
+			loggo.Warn("[TUN] refresh physical-scoped route %s via %s (%s): %v", netPrefix, next.gw, next.ifName, err)
 			continue
 		}
 		physScopedOK = true
 	}
 	m.physScoped.Store(physScopedOK)
 
-	// 3. On-link subnet exemptions.
-	for _, cidr := range old.lan {
-		_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", old.ifName).Run()
-	}
+	// 3. On-link subnet exemptions. These depend only on the interface, so a
+	// pure gateway change leaves them alone; new subnets go in before the stale
+	// ones come out.
 	var onLink []string
 	for _, cidr := range next.lan {
-		out, e := exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", next.ifName, "-interface", next.ifName).CombinedOutput()
-		if e != nil && strings.Contains(string(out), "File exists") {
-			_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", next.ifName).Run()
-			out, e = exec.Command("route", "-n", "add", "-net", cidr, "-ifscope", next.ifName, "-interface", next.ifName).CombinedOutput()
-		}
-		if e != nil {
-			loggo.Warn("[TUN] refresh on-link subnet %s (%s): %v: %s",
-				cidr, next.ifName, e, strings.TrimSpace(string(out)))
+		if err := routeUpdate("-net", cidr, "-ifscope", next.ifName, "-interface", next.ifName); err != nil {
+			loggo.Warn("[TUN] refresh on-link subnet %s (%s): %v", cidr, next.ifName, err)
 			continue
 		}
 		onLink = append(onLink, cidr)
+	}
+	for _, cidr := range old.lan {
+		if next.ifName == old.ifName && containsString(next.lan, cidr) {
+			continue
+		}
+		_ = exec.Command("route", "-n", "delete", "-net", cidr, "-ifscope", old.ifName).Run()
 	}
 	m.lanRT.Store(onLink)
 
@@ -921,6 +921,40 @@ func (m *tunManager) refreshNetworkLocked(params TunParams, old, next physNetSna
 	flushDNSCache()
 	loggo.Info("[TUN] routes refreshed: physical %s via %s; upstream exceptions: %d; on-link exemptions: %d",
 		next.ifName, next.gw, len(upstream), len(onLink))
+}
+
+// routeUpdate installs a route without removing the working entry first: route
+// change rewrites it in place, and when it does not exist yet add creates it.
+// Only a destination the kernel reports as already present falls back to
+// delete+add. A plain delete-then-add leaves a gap in which interface-pinned
+// engine dials land on the TUN take-over routes and fail with EADDRNOTAVAIL.
+func routeUpdate(spec ...string) error {
+	changeOut, changeErr := exec.Command("route", append([]string{"-n", "change"}, spec...)...).CombinedOutput()
+	if changeErr == nil {
+		return nil
+	}
+	addOut, addErr := exec.Command("route", append([]string{"-n", "add"}, spec...)...).CombinedOutput()
+	if addErr == nil {
+		return nil
+	}
+	if strings.Contains(string(addOut), "File exists") {
+		_ = exec.Command("route", append([]string{"-n", "delete"}, spec...)...).Run()
+		if addOut, addErr = exec.Command("route", append([]string{"-n", "add"}, spec...)...).CombinedOutput(); addErr == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("change: %v: %s; add: %v: %s",
+		changeErr, strings.TrimSpace(string(changeOut)), addErr, strings.TrimSpace(string(addOut)))
+}
+
+// containsString reports whether list holds want.
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // startWatchdog mirrors the Windows guard: prove the pipeline works shortly

@@ -257,9 +257,14 @@ func tunSessionStatsLive() string {
 	return rep.Detail
 }
 
+// enginePinInterval is how often the GUI re-checks which NIC carries the
+// default route while TUN mode owns the engine.
+const enginePinInterval = 3 * time.Second
+
 // bindEngineToPhysical pins this process' engine dials to the NIC that carries
 // the default route. On macOS that is mandatory while TUN is up: without it the
-// engine's own relay/DNS dials would be captured by its own tunnel.
+// engine's own relay/DNS dials would be captured by its own tunnel. It is also
+// idempotent, so the pin monitor can call it every few seconds.
 func (a *App) bindEngineToPhysical() {
 	phys := defaultPhysicalInterface()
 	if phys == "" {
@@ -270,24 +275,108 @@ func (a *App) bindEngineToPhysical() {
 		loggo.Warn("[GUI] bind engine to %s: %v", phys, err)
 		return
 	}
-	netdial.SetBindInterface(uint32(iface.Index))
-	loggo.Info("[GUI] engine dials pinned to %s (index %d)", phys, iface.Index)
+	idx := uint32(iface.Index)
+	if netdial.BindInterface() == idx {
+		return
+	}
+	netdial.SetBindInterface(idx)
+	loggo.Info("[GUI] engine dials pinned to %s (index %d)", phys, idx)
+}
+
+// startEnginePinMonitor keeps the engine pin on the physical NIC carrying the
+// default route. The TUN manager and its own network-change handler run in the
+// privileged helper, where netdial.SetBindInterface only affects the helper:
+// without this loop a Wi-Fi switch onto another adapter would leave every
+// engine dial pinned to a NIC that no longer carries the default route, and
+// each dial would fail with EADDRNOTAVAIL until TUN was restarted by hand.
+func (a *App) startEnginePinMonitor() {
+	a.mu.Lock()
+	if a.enginePinStop != nil {
+		a.mu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	a.enginePinStop, a.enginePinDone = stop, done
+	a.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(enginePinInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				a.bindEngineToPhysical()
+			}
+		}
+	}()
+}
+
+// stopEnginePinMonitor stops the pin monitor and waits for the loop to exit, so
+// a teardown never races a re-pin.
+func (a *App) stopEnginePinMonitor() {
+	a.mu.Lock()
+	stop, done := a.enginePinStop, a.enginePinDone
+	a.enginePinStop, a.enginePinDone = nil, nil
+	a.mu.Unlock()
+	if stop == nil {
+		return
+	}
+	close(stop)
+	<-done
 }
 
 // defaultPhysicalInterface names the NIC carrying the default route. Used when
 // the GUI attaches to an adapter the helper brought up earlier.
 func defaultPhysicalInterface() string {
-	out, err := exec.Command("route", "-n", "get", "default").Output()
+	if out, err := exec.Command("route", "-n", "get", "default").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "interface:") {
+				continue
+			}
+			ifName := strings.TrimSpace(strings.TrimPrefix(line, "interface:"))
+			if isPhysicalInterfaceName(ifName) {
+				return ifName
+			}
+			break
+		}
+	}
+	// A default route pointing at a tunnel is useless as an engine pin: this
+	// app's own utun can own it while an earlier bring-up is still settling.
+	// Fall back to the routing table and take a real NIC.
+	out, err := exec.Command("netstat", "-rn", "-f", "inet").Output()
 	if err != nil {
 		return ""
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "interface:") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "interface:"))
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[0] != "default" {
+			continue
+		}
+		if name := fields[len(fields)-1]; isPhysicalInterfaceName(name) {
+			return name
 		}
 	}
 	return ""
+}
+
+// isPhysicalInterfaceName rejects the virtual adapters an engine dial must never
+// be pinned to: the app's own tunnel, loopback, tunnel stubs and Wi-Fi peer
+// interfaces.
+func isPhysicalInterfaceName(name string) bool {
+	if name == "" || name == "lo0" {
+		return false
+	}
+	for _, prefix := range []string{"utun", "gif", "stf", "ipsec", "awdl", "llw", "bridge", "lo"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // recoverTunResidue asks the helper to restore resolver settings a crashed run

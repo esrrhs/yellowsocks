@@ -128,6 +128,14 @@ type App struct {
 	startedAt         time.Time
 	tunStartupSettled bool // the one-time startup settle already ran
 	tunStopping       bool // StopEngine is tearing the engine/TUN down
+	// enginePinStop/enginePinDone own the loop that keeps netdial's interface
+	// pin on the NIC carrying the default route. The TUN manager runs in the
+	// privileged helper, where netdial.SetBindInterface only affects the helper
+	// itself, so this process needs its own watcher: after a Wi-Fi switch onto a
+	// different adapter every engine dial would otherwise stay pinned to the
+	// dead NIC until TUN was restarted by hand.
+	enginePinStop chan struct{}
+	enginePinDone chan struct{}
 	// tunRetries counts automatic rebuild attempts since the last success.
 	// A failure schedules the next attempt with exponential backoff; only
 	// exhausting the ladder hands the problem back to a manual click.
@@ -420,6 +428,7 @@ func (a *App) StopEngine() error {
 	// The TUN stack forwards into the engine inbound and holds references
 	// to its addresses: always bring it down before the engine.
 	a.tunApplyMu.Lock()
+	a.stopEnginePinMonitor()
 	_ = tunDisable()
 	a.disableTUNDNS()
 	a.tunApplyMu.Unlock()
@@ -559,6 +568,7 @@ func (a *App) SetTunMode(on bool) error {
 
 	if !on {
 		a.tunApplyMu.Lock()
+		a.stopEnginePinMonitor()
 		err := tunDisable()
 		a.disableTUNDNS()
 		a.tunApplyMu.Unlock()
@@ -825,6 +835,7 @@ func (a *App) applyTun() error {
 	}
 	// The adapter is up: flip the engine into TUN-mode DNS handling so every
 	a.bindEngineToPhysical()
+	a.startEnginePinMonitor()
 	// captured :53 query is answered in-process (smart split + fake-ip) and
 	// proxied domains reach the upstream by name instead of as real IPs.
 	a.enableTUNDNS()
@@ -904,6 +915,7 @@ func (a *App) restoreSystemProxyAfterTun() {
 // the machine its normal DNS/proxy path back, and only then schedules a slow
 // automatic rebuild.
 func (a *App) handleTunRollback(reason string) {
+	a.stopEnginePinMonitor()
 	a.disableTUNDNS()
 	a.mu.Lock()
 	a.tunActive = false

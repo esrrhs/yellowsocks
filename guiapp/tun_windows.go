@@ -124,6 +124,12 @@ func tunIsActive() bool                { return manager.isActive() }
 // in this process and pins dials while the adapter is up.
 func (a *App) bindEngineToPhysical() {}
 
+// The Windows manager re-pins on its own network-change handling, so the GUI
+// needs no separate pin monitor.
+func (a *App) startEnginePinMonitor() {}
+
+func (a *App) stopEnginePinMonitor() {}
+
 // recoverTunResidue restores resolver lists a crashed run left hijacked.
 func recoverTunResidue() { recoverDNSState() }
 

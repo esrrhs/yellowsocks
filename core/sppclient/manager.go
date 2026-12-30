@@ -1,12 +1,14 @@
 package sppclient
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/esrrhs/gohome/loggo"
@@ -94,15 +96,16 @@ func dialNetworkForProto(proto string) string {
 	}
 }
 
-// probeTCP checks reachability with a TCP connect.
-func probeTCP(addr string, timeout time.Duration) (bool, time.Duration) {
+// probeTCP checks reachability with a TCP connect. The dial error travels with
+// the result so a channel that stays down can say why.
+func probeTCP(addr string, timeout time.Duration) (bool, time.Duration, error) {
 	start := time.Now()
 	conn, err := netdial.DialTimeout("tcp", addr, timeout)
 	if err != nil {
-		return false, 0
+		return false, 0, fmt.Errorf("dial %s: %w", addr, err)
 	}
 	_ = conn.Close()
-	return true, time.Since(start)
+	return true, time.Since(start), nil
 }
 
 // probeUDPAddr performs a cheap UDP dial/write. It must NEVER call gohome's
@@ -113,7 +116,7 @@ func probeTCP(addr string, timeout time.Duration) (bool, time.Duration) {
 // A successful UDP write does not prove the SPP handshake works; proxy
 // failures (ReportNodeFailure) remain the primary down signal for UDP-family
 // nodes. This probe mainly catches DNS/resolve failures and invalid addresses.
-func probeUDPAddr(addr string, timeout time.Duration) (bool, time.Duration) {
+func probeUDPAddr(addr string, timeout time.Duration) (bool, time.Duration, error) {
 	if timeout <= 0 {
 		timeout = nodeProbeTimeout
 	}
@@ -121,20 +124,28 @@ func probeUDPAddr(addr string, timeout time.Duration) (bool, time.Duration) {
 	d := netdial.Dialer(timeout)
 	conn, err := d.Dial("udp", addr)
 	if err != nil {
-		return false, 0
+		return false, 0, fmt.Errorf("dial %s: %w", addr, err)
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte{0}); err != nil {
-		return false, 0
+		return false, 0, fmt.Errorf("write %s: %w", addr, err)
 	}
-	return true, time.Since(start)
+	return true, time.Since(start), nil
 }
 
 // probeNodeWithRTT checks whether a node looks reachable.
 // TCP/rhttp: real TCP connect. PingTunnel: dedicated ICMP probe.
 // udp/rudp/kcp/quic/rdns: lightweight UDP only (see probeUDPAddr).
 func probeNodeWithRTT(node *Node, timeout time.Duration) (bool, time.Duration) {
+	alive, rtt, _ := probeNodeWithErr(node, timeout)
+	return alive, rtt
+}
+
+// probeNodeWithErr is probeNodeWithRTT plus the failure reason, so a channel
+// that stays down after a network switch can log why instead of flapping
+// silently.
+func probeNodeWithErr(node *Node, timeout time.Duration) (bool, time.Duration, error) {
 	// A socks5 node is a plain TCP endpoint: reachability is a connect to
 	// its dial address, and the SOCKS5 handshake itself is exercised on
 	// first use by the proxy caller.
@@ -142,7 +153,8 @@ func probeNodeWithRTT(node *Node, timeout time.Duration) (bool, time.Duration) {
 		return probeTCP(node.DialAddr(), timeout)
 	}
 	if isPingTunnelProto(node.ServerProto) {
-		return probePingTunnel(node, timeout)
+		alive, rtt := probePingTunnel(node, timeout)
+		return alive, rtt, nil
 	}
 	proto := strings.ToLower(strings.TrimSpace(node.ServerProto))
 	switch proto {
@@ -297,6 +309,9 @@ type nodeRuntime struct {
 	// is what the nodes page reports as availability/latency.
 	realOK           atomic.Bool
 	realMs           atomic.Int64
+	// lastProbeWarn throttles the "still down" probe warning: a channel left
+	// down by a stale route would otherwise write one line per health tick.
+	lastProbeWarn atomic.Int64
 	consecutiveOks   atomic.Int32
 	consecutiveFails atomic.Int32
 	activeConns      atomic.Int64
@@ -319,6 +334,33 @@ func (nr *nodeRuntime) hasRecentTraffic(window time.Duration) bool {
 		return true
 	}
 	return false
+}
+
+// probeWarnInterval bounds how often a channel that is already down repeats its
+// probe error in the log.
+const probeWarnInterval = time.Minute
+
+// logProbeFailure records why a down channel's probe failed. The transition out
+// of "alive" is logged immediately, repeats are folded into one line per
+// minute: a network switch used to black out the only channel for minutes with
+// nothing in the log explaining it.
+func (nr *nodeRuntime) logProbeFailure(err error, wasAlive bool) {
+	now := time.Now().UnixNano()
+	last := nr.lastProbeWarn.Load()
+	if !wasAlive && last != 0 && time.Duration(now-last) < probeWarnInterval {
+		return
+	}
+	if !nr.lastProbeWarn.CompareAndSwap(last, now) {
+		return
+	}
+	if err == nil {
+		err = errors.New("probe failed")
+	}
+	if wasAlive {
+		loggo.Warn("[SPP Manager] Channel [%s] probe failed, marking down: %v", nr.node.Name, err)
+		return
+	}
+	loggo.Warn("[SPP Manager] Channel [%s] still down, probe failed: %v", nr.node.Name, err)
 }
 
 // calcCost computes connection selection cost:
@@ -508,7 +550,8 @@ func (m *Manager) probeAllNodes() {
 				rt.consecutiveFails.Store(0)
 				return
 			}
-			alive, rtt := probeNodeWithRTT(rt.node, nodeProbeTimeout)
+			wasAlive := rt.alive.Load()
+			alive, rtt, perr := probeNodeWithErr(rt.node, nodeProbeTimeout)
 			if !alive && rt.alive.Load() && rt.hasRecentTraffic(m.healthInterval) {
 				rt.consecutiveOks.Add(1)
 				rt.consecutiveFails.Store(0)
@@ -518,8 +561,10 @@ func (m *Manager) probeAllNodes() {
 				rt.alive.Store(false)
 				rt.consecutiveFails.Add(1)
 				rt.consecutiveOks.Store(0)
+				rt.logProbeFailure(perr, wasAlive)
 				return
 			}
+			rt.lastProbeWarn.Store(0)
 
 			rt.rttMs.Store(rtt.Milliseconds())
 			proto := strings.ToLower(strings.TrimSpace(rt.node.ServerProto))
@@ -899,6 +944,25 @@ func (m *Manager) HasRecentNodeTraffic(nodeName string, window time.Duration) bo
 	return false
 }
 
+// localRoutingError reports whether err describes this host's own interface or
+// routing state instead of the remote endpoint. A stale interface pin
+// (IP_BOUND_IF) or a route table being rewritten right after a network switch
+// both surface as EADDRNOTAVAIL / ENETDOWN / ENETUNREACH.
+func localRoutingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, target := range []error{syscall.EADDRNOTAVAIL, syscall.ENETDOWN, syscall.ENETUNREACH} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	// Some wrappers flatten the errno into a message; match the wording too.
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "can't assign requested address") ||
+		strings.Contains(msg, "network is down")
+}
+
 // ReportNodeFailure is called when proxying through a specific channel fails.
 // After a few consecutive failures the node is marked down immediately (UDP-family
 // light probes cannot see SPP handshake failure) and a single shared health sweep
@@ -910,6 +974,18 @@ func (m *Manager) ReportNodeFailure(nodeName string, err error) {
 	for _, rt := range m.runtimes {
 		if rt.node.Name != nodeName {
 			continue
+		}
+		if localRoutingError(err) {
+			// This host's interface/route state talking, not the server: a
+			// stale interface pin or a route table being rewritten after a
+			// network switch. Counting it would take a healthy channel down
+			// during the switch, and the probe that should revive it rides the
+			// same pin. Keep the channel alive and ask for a fresh sweep.
+			select {
+			case m.triggerCheckCh <- struct{}{}:
+			default:
+			}
+			return
 		}
 		if rt.alive.Load() && rt.hasRecentTraffic(m.healthInterval) {
 			return
