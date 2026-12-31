@@ -33,8 +33,11 @@ for arg in "$@"; do
     esac
 done
 
-APP_DIR="build/bin/yellowsocks-gui.app"
+# 二进制安装到 home 下的独立目录，不再写进仓库 build/（仓库只保留 wails 打包所需的
+# 图标与 Info.plist 模板）。首次部署时用 macos/wails.json 打包出的 bundle 结构初始化该目录。
+APP_DIR="/Applications/YellowSocks.app"
 MACOS_DIR="${APP_DIR}/Contents/MacOS"
+mkdir -p "${MACOS_DIR}"
 DATA_DIR="${HOME}/Library/Application Support/YellowSocks"
 HELPER_DST="/Library/PrivilegedHelperTools/com.yellowsocks.tun-helper"
 HELPER_STDERR="${DATA_DIR}/yellowsocks-tun-helper.stderr"
@@ -59,7 +62,7 @@ CGO_LDFLAGS="-framework UniformTypeIdentifiers" \
 
 echo "==> Building watchdog and privileged TUN helper"
 (cd .. && CGO_ENABLED=0 go build -trimpath \
-    -o "macos/${MACOS_DIR}/yellowsocks-watchdog" ./watchdog)
+    -o "${MACOS_DIR}/yellowsocks-watchdog" ./watchdog)
 go build -trimpath -o "${MACOS_DIR}/yellowsocks-tun-helper" ./tunhelper
 
 echo "==> Signing bundle"
