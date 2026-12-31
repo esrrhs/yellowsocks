@@ -809,3 +809,44 @@ func TestUDPSessionDisplaysFirstPeer(t *testing.T) {
 		t.Fatalf("totals = %d/%d, want both datagrams counted", v.Upload, v.Download)
 	}
 }
+
+func TestOverviewPeakHourSeesCurrentBucket(t *testing.T) {
+	c := newTestCollector()
+	s := c.Begin(ProtoSOCKS5, "127.0.0.1:5001", "example.com", 443, DecisionProxy, "")
+	s.AddDownload(7000)
+	s.AddUpload(3000)
+
+	ov := c.Overview()
+	if ov.PeakHour.Down < 7000 || ov.PeakHour.Up < 3000 {
+		t.Fatalf("peak_hour = %+v, want this bucket's rates", ov.PeakHour)
+	}
+	if ov.PeakHour.Conns != 1 {
+		t.Fatalf("peak_hour conns = %d, want 1", ov.PeakHour.Conns)
+	}
+	s.End(nil)
+}
+
+func TestHourPeakForgetsBucketsOlderThanAnHour(t *testing.T) {
+	c := newTestCollector()
+	interval := int64(c.cfg.BucketInterval / time.Second)
+	slots := int64(len(c.hourPeaks))
+	base := alignUnix(time.Now().Unix(), c.cfg.BucketInterval)
+	slot := func(age int64) int { return int(((base - age*interval) / interval) % slots) }
+
+	c.mu.Lock()
+	c.hourPeaks[slot(300)] = hourPeakSample{bucketT: base - 300*interval, up: 4 << 20, down: 9 << 20, conns: 150}
+	c.hourPeaks[slot(5000)] = hourPeakSample{bucketT: base - 5000*interval, up: 40 << 20, down: 90 << 20, conns: 900}
+	c.curPeak = hourPeakSample{bucketT: base}
+	got := c.hourPeakLocked(time.Unix(base, 0))
+	// Far enough in the future that the five-minute-old burst is older than
+	// the window as well: nothing may survive the hour.
+	aged := c.hourPeakLocked(time.Unix(base+5000, 0))
+	c.mu.Unlock()
+
+	if got.Up != 4<<20 || got.Down != 9<<20 || got.Conns != 150 {
+		t.Fatalf("hour peak = %+v, want only the five-minute-old burst", got)
+	}
+	if aged != (HourPeak{}) {
+		t.Fatalf("aged hour peak = %+v, want zero", aged)
+	}
+}

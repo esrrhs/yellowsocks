@@ -265,6 +265,22 @@ export namespace stats {
 	        this.message = source["message"];
 	    }
 	}
+	export class HourPeak {
+	    up_bps: number;
+	    down_bps: number;
+	    max_conns: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HourPeak(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.up_bps = source["up_bps"];
+	        this.down_bps = source["down_bps"];
+	        this.max_conns = source["max_conns"];
+	    }
+	}
 	export class LifetimeStats {
 	    totals: Counters;
 	    direct: Counters;
@@ -365,6 +381,7 @@ export namespace stats {
 	    rate: Rate;
 	    rate_1m: Rate;
 	    peak: Rate;
+	    peak_hour: HourPeak;
 	    dns: DNSStat;
 	    top_domains: DomainStat[];
 	
@@ -389,6 +406,7 @@ export namespace stats {
 	        this.rate = this.convertValues(source["rate"], Rate);
 	        this.rate_1m = this.convertValues(source["rate_1m"], Rate);
 	        this.peak = this.convertValues(source["peak"], Rate);
+	        this.peak_hour = this.convertValues(source["peak_hour"], HourPeak);
 	        this.dns = this.convertValues(source["dns"], DNSStat);
 	        this.top_domains = this.convertValues(source["top_domains"], DomainStat);
 	    }

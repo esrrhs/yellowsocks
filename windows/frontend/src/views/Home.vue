@@ -5,7 +5,6 @@ import {
   GetAutoStartCore,
   GetLastProbe,
   GetLaunchAtLogin,
-  GetLifetimeStats,
   GetOverview,
   GetProxyGuard,
   GetSeries,
@@ -28,7 +27,6 @@ import { isWindowVisible, watchWindowVisibility } from "../window-visible";
 
 const status = ref(new guiapp.EngineStatus());
 const overview = ref<stats.Overview | null>(null);
-const lifetime = ref<stats.LifetimeStats | null>(null);
 const series = ref<stats.SeriesPoint[]>([]);
 const actionError = ref("");
 const autoStart = ref(false);
@@ -56,19 +54,15 @@ let offProbe: (() => void) | undefined;
 // parallel the page has all of them by the time the tick ends.
 async function refresh() {
   if (!isWindowVisible()) return;
-  const [ov, pts, life] = await Promise.all([
+  const [ov, pts] = await Promise.all([
     GetOverview().catch(() => null),
     GetSeries(1800).catch(() => [] as stats.SeriesPoint[]),
-    GetLifetimeStats().catch(() => null),
   ]);
   if (ov) overview.value = ov;
   // A nil overview while the engine is not running is "no data", not "keep the
   // last numbers"; when it is running, a failed read means the engine is
   // restarting and the previous sample is still the best thing to show.
   else if (!status.value.running) overview.value = null;
-  // The lifetime record is served from the app's cache and survives the
-  // engine, so it is kept even when the read fails transiently.
-  if (life) lifetime.value = life;
   if (status.value.running) series.value = pts ?? [];
   else series.value = [];
 }
@@ -498,10 +492,12 @@ const chart = computed(() => {
 // ---------- load dials ----------
 //
 // Each live reading in the top row carries a small dial whose full sweep is
-// that reading's all-time record on the statistics page (max concurrent
-// connections, peak upload, peak download). The needle answers "how close to
-// the record is the link right now", which the bare number cannot: 2 MB/s is
-// idle or near the ceiling depending on what this machine has done before.
+// that reading's busiest moment in the last hour (max concurrent connections,
+// fastest second up and down). The needle answers "how close to its recent
+// best is the link right now", which the bare number cannot: 2 MB/s is idle or
+// near the ceiling depending on what the link has managed lately. An all-time
+// record is the wrong ceiling for that -- one exceptional burst pins it for
+// good and every later needle sits on zero -- so the window is the last hour.
 // The cap is printed in the card header; a record of zero means nothing has
 // been measured yet, and the dial simply stays at rest.
 const GAUGE_ARC = Math.PI * 28;
@@ -512,9 +508,9 @@ function gaugeOf(value: number, max: number) {
 }
 
 const gauge = computed(() => ({
-  conns: gaugeOf(overview.value?.active_conns ?? 0, lifetime.value?.max_conns ?? 0),
-  up: gaugeOf(overview.value?.rate?.upload_bps ?? 0, lifetime.value?.peak_up ?? 0),
-  down: gaugeOf(overview.value?.rate?.download_bps ?? 0, lifetime.value?.peak_down ?? 0),
+  conns: gaugeOf(overview.value?.active_conns ?? 0, overview.value?.peak_hour?.max_conns ?? 0),
+  up: gaugeOf(overview.value?.rate?.upload_bps ?? 0, overview.value?.peak_hour?.up_bps ?? 0),
+  down: gaugeOf(overview.value?.rate?.download_bps ?? 0, overview.value?.peak_hour?.down_bps ?? 0),
 }));
 
 function capRate(v?: number | null): string {
@@ -602,7 +598,7 @@ function capRate(v?: number | null): string {
       <div class="card stat">
         <div class="stat-head">
           <span class="stat-label">{{ t("stat.conns") }}</span>
-          <span class="stat-cap">{{ t("stat.cap") }} {{ lifetime?.max_conns || "—" }}</span>
+          <span class="stat-cap">{{ t("stat.cap") }} {{ overview?.peak_hour?.max_conns || "—" }}</span>
         </div>
         <div class="stat-main">
           <div class="stat-value">{{ overview?.active_conns ?? 0 }}</div>
@@ -627,7 +623,7 @@ function capRate(v?: number | null): string {
       <div class="card stat">
         <div class="stat-head">
           <span class="stat-label">{{ t("stat.upRate") }}</span>
-          <span class="stat-cap">{{ t("stat.cap") }} {{ capRate(lifetime?.peak_up) }}</span>
+          <span class="stat-cap">{{ t("stat.cap") }} {{ capRate(overview?.peak_hour?.up_bps) }}</span>
         </div>
         <div class="stat-main">
           <div class="stat-value up">{{ fmtBps(overview?.rate?.upload_bps) }}</div>
@@ -652,7 +648,7 @@ function capRate(v?: number | null): string {
       <div class="card stat">
         <div class="stat-head">
           <span class="stat-label">{{ t("stat.downRate") }}</span>
-          <span class="stat-cap">{{ t("stat.cap") }} {{ capRate(lifetime?.peak_down) }}</span>
+          <span class="stat-cap">{{ t("stat.cap") }} {{ capRate(overview?.peak_hour?.down_bps) }}</span>
         </div>
         <div class="stat-main">
           <div class="stat-value down">

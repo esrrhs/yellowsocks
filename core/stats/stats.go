@@ -274,6 +274,29 @@ type Rate struct {
 	ProxyDownload  int64 `json:"proxy_download_bps"`
 }
 
+// HourPeak is the busiest moment of the last hour: the fastest single second
+// each way and the highest concurrent-connection count.
+//
+// It is the ceiling the live dials sweep against. The lifetime record they
+// used before only ratchets upwards, so one exceptional burst pinned the cap
+// for good and every later needle sat near zero; an hour-long window follows
+// what the link is doing now and forgets an hour later.
+type HourPeak struct {
+	Up    int64 `json:"up_bps"`
+	Down  int64 `json:"down_bps"`
+	Conns int64 `json:"max_conns"`
+}
+
+// hourPeakSample is one bucket's entry in the rolling hour: its busiest
+// second each way, its highest concurrency, and the bucket it belongs to (so
+// an entry that has aged out of the window can be recognised and ignored).
+type hourPeakSample struct {
+	bucketT int64
+	up      int64
+	down    int64
+	conns   int64
+}
+
 // Config configures a Collector. Zero values select the defaults.
 type Config struct {
 	// HistoryMinutes is how many buckets are kept (default 1440).
@@ -318,6 +341,14 @@ type Collector struct {
 	buckets []Bucket
 	head    int
 	cur     Bucket
+
+	// The busiest moment of each of the last hour's buckets plus the one
+	// being filled. Folded from the one-second rate slots below, so tracking
+	// them costs two comparisons per relayed chunk and one sample per bucket
+	// (a couple of kilobytes at the default resolution) -- no second ring of
+	// byte counters.
+	hourPeaks []hourPeakSample
+	curPeak   hourPeakSample
 
 	// One-second rate slots, indexed by unix second modulo rateSlots. The
 	// total slots stay the single source for "speed"; the per-decision slots
@@ -387,9 +418,12 @@ func New(cfg Config) *Collector {
 		processes: make(map[string]*ProcessStat),
 		nodes:     make(map[string]*NodeStat),
 		buckets:   make([]Bucket, 0, cfg.HistoryMinutes),
+		// One peak sample per bucket of the last hour.
+		hourPeaks: make([]hourPeakSample, hourPeakSlots(cfg.BucketInterval)),
 		stopCh:    make(chan struct{}),
 	}
 	c.cur.T = alignUnix(now.Unix(), cfg.BucketInterval)
+	c.curPeak.bucketT = c.cur.T
 	c.rateSec = now.Unix()
 
 	if cfg.File != "" {
@@ -537,9 +571,14 @@ func (c *Collector) Begin(p Proto, client, host string, port int, d Decision, no
 		s.node.Store(&node)
 	}
 	c.mu.Lock()
+	c.rotateLocked(s.start)
 	c.active[s.id] = s
-	if n := int64(len(c.active)); n > c.maxConnsAll {
+	n := int64(len(c.active))
+	if n > c.maxConnsAll {
 		c.maxConnsAll = n
+	}
+	if n > c.curPeak.conns {
+		c.curPeak.conns = n
 	}
 	c.mu.Unlock()
 	return s
@@ -958,6 +997,12 @@ func (c *Collector) addRateLocked(nowSec, up, down int64, d Decision) {
 	if c.rateDown[idx] > c.peakAllDown {
 		c.peakAllDown = c.rateDown[idx]
 	}
+	if c.rateUp[idx] > c.curPeak.up {
+		c.curPeak.up = c.rateUp[idx]
+	}
+	if c.rateDown[idx] > c.curPeak.down {
+		c.curPeak.down = c.rateDown[idx]
+	}
 }
 
 // rateLocked sums the last window seconds, excluding the partially filled
@@ -1004,8 +1049,66 @@ func (c *Collector) rotateLocked(now time.Time) {
 	}
 	for c.cur.T < want {
 		c.pushBucketLocked(c.cur)
+		c.filePeakLocked(c.cur.T)
 		c.cur = Bucket{T: c.cur.T + interval}
+		// The bucket opening now inherits the live connection count: a
+		// plateau that spans the boundary is concurrency this bucket has
+		// already seen.
+		c.curPeak = hourPeakSample{bucketT: c.cur.T, conns: int64(len(c.active))}
 	}
+}
+
+// hourPeakSlots is how many history buckets an hour of peaks spans.
+func hourPeakSlots(interval time.Duration) int {
+	secs := int64(interval / time.Second)
+	if secs <= 0 {
+		secs = 60
+	}
+	n := int(int64(time.Hour/time.Second) / secs)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// filePeakLocked moves the bucket's busiest moment into the rolling hour,
+// overwriting whatever the ring held one hour ago.
+func (c *Collector) filePeakLocked(bucketT int64) {
+	interval := int64(c.cfg.BucketInterval / time.Second)
+	if interval <= 0 {
+		interval = 60
+	}
+	c.hourPeaks[int((bucketT/interval)%int64(len(c.hourPeaks)))] = c.curPeak
+}
+
+// hourPeakLocked folds the last hour of bucket peaks into one reading.
+// Entries that have aged out (their bucket is older than the window) are
+// ignored, so the ceiling decays by itself instead of ratcheting upwards like
+// the lifetime record.
+func (c *Collector) hourPeakLocked(now time.Time) HourPeak {
+	interval := int64(c.cfg.BucketInterval / time.Second)
+	if interval <= 0 {
+		interval = 60
+	}
+	// The window covers this bucket and the len(hourPeaks)-1 before it.
+	cutoff := alignUnix(now.Unix(), c.cfg.BucketInterval) - interval*int64(len(c.hourPeaks))
+	p := HourPeak{Up: c.curPeak.up, Down: c.curPeak.down, Conns: c.curPeak.conns}
+	for i := range c.hourPeaks {
+		s := &c.hourPeaks[i]
+		if s.bucketT <= cutoff {
+			continue
+		}
+		if s.up > p.Up {
+			p.Up = s.up
+		}
+		if s.down > p.Down {
+			p.Down = s.down
+		}
+		if s.conns > p.Conns {
+			p.Conns = s.conns
+		}
+	}
+	return p
 }
 
 func (c *Collector) pushBucketLocked(b Bucket) {
@@ -1194,6 +1297,7 @@ type Overview struct {
 	Rate           Rate         `json:"rate"`            // last 5 seconds
 	Rate1m         Rate         `json:"rate_1m"`         // last 60 seconds
 	Peak           Rate         `json:"peak"`            // fastest second seen
+	PeakHour       HourPeak     `json:"peak_hour"`       // same, over the last hour
 	DNS            DNSStat      `json:"dns"`
 	TopDomains     []DomainStat `json:"top_domains"`
 }
@@ -1244,6 +1348,7 @@ func (c *Collector) Overview() Overview {
 		Rate:           c.rateLocked(nowSec, 5),
 		Rate1m:         c.rateLocked(nowSec, 60),
 		Peak:           Rate{Upload: c.peakUp, Download: c.peakDown},
+		PeakHour:       c.hourPeakLocked(now),
 		DNS:            c.dnsSnapshotLocked(10),
 		TopDomains:     c.topDomainsLocked(10, "bytes"),
 	}
@@ -1720,6 +1825,10 @@ func (c *Collector) Reset() {
 	c.rateDownProxy = [rateSlots]int64{}
 	c.peakUp = 0
 	c.peakDown = 0
+	// The rolling hour belongs to the history being cleared: keeping it would
+	// leave a ceiling behind for a window with no samples in it.
+	clear(c.hourPeaks)
+	c.curPeak = hourPeakSample{bucketT: c.cur.T}
 	c.start = now
 }
 

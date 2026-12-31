@@ -37,7 +37,7 @@
   "stat.upTotal": "Session upload",
   "stat.downTotal": "Session download",
   "stat.uptime": "Uptime",
-  "stat.cap": "Max",
+  "stat.cap": "Max 1h",
   "probe.title": "Connectivity check",
   "probe.run": "Run check",
   "probe.fail": "Failed",
