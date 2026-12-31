@@ -83,7 +83,10 @@ if [ "${do_restart}" = true ]; then
     sleep 1
     mkdir -p "${DATA_DIR}"
     # Launch the freshly built binary from DATA_DIR so GeoLite2-Country.mmdb is found.
-    gui_bin="$(pwd)/${MACOS_DIR}/yellowsocks-gui"
+    # MACOS_DIR is absolute (the bundle lives in /Applications); prefixing it
+    # with $(pwd) produced a path that does not exist, so nohup failed
+    # silently and left the app killed but not restarted.
+    gui_bin="${MACOS_DIR}/yellowsocks-gui"
     (
         cd "${DATA_DIR}"
         nohup "${gui_bin}" >/dev/null 2>&1 &
