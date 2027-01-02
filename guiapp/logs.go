@@ -24,6 +24,9 @@ const (
 	// is a few hundred bytes, so this covers well over the ~200 rows the view
 	// asks for while keeping a 1s refresh cheap on a multi-megabyte file.
 	guiLogTailBytes = 96 * 1024
+	// defaultLogRetentionDays is how many days of dated loggo files to keep
+	// in DataDir before pruning them automatically.
+	defaultLogRetentionDays = 7
 )
 
 // guiLogLevels is the merge order when the caller asks for everything. loggo
@@ -71,6 +74,81 @@ func (a *App) GetLogs(level string, limit int) []string {
 // GetLogPath reports where the log files live, so the UI can point a user at
 // them instead of describing the path in prose.
 func (a *App) GetLogPath() string { return DataDir() }
+
+// logPruneLoop deletes expired dated loggo files in DataDir at startup and
+// once every 24 hours thereafter until the app shuts down.
+func (a *App) logPruneLoop() {
+	pruneOldLogs(DataDir(), defaultLogRetentionDays, time.Now())
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.shutdownDone:
+			return
+		case now := <-ticker.C:
+			pruneOldLogs(DataDir(), defaultLogRetentionDays, now)
+		}
+	}
+}
+
+// pruneOldLogs removes regular loggo files (<prefix>_<LEVEL>_YYYY-MM-DD.log)
+// in dir whose calendar date is strictly older than maxAgeDays before now.
+// It handles all prefixes (gui, tun-helper, default) and ignores other files.
+func pruneOldLogs(dir string, maxAgeDays int, now time.Time) int {
+	if maxAgeDays <= 0 || dir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -maxAgeDays)
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		fileDate, ok := parseLogFileDate(entry.Name())
+		if !ok || !fileDate.Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func parseLogFileDate(name string) (time.Time, bool) {
+	if !strings.HasSuffix(name, ".log") {
+		return time.Time{}, false
+	}
+	base := strings.TrimSuffix(name, ".log")
+	idx := strings.LastIndexByte(base, '_')
+	if idx <= 0 {
+		return time.Time{}, false
+	}
+	dateStr := base[idx+1:]
+	if len(dateStr) != len("2006-01-02") {
+		return time.Time{}, false
+	}
+	rest := base[:idx]
+	lvIdx := strings.LastIndexByte(rest, '_')
+	if lvIdx <= 0 {
+		return time.Time{}, false
+	}
+	level := strings.ToUpper(rest[lvIdx+1:])
+	switch level {
+	case "DEBUG", "INFO", "WARN", "ERROR":
+	default:
+		return time.Time{}, false
+	}
+	t, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
 
 type tailCacheKey struct {
 	path     string

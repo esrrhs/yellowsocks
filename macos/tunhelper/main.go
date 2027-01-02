@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"os"
+	"runtime/debug"
 
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/yellowsocks/guiapp"
@@ -13,6 +14,10 @@ import (
 // and started by launchd at boot; the GUI then controls it over a Unix socket.
 // No password prompt is needed for later toggles.
 func main() {
+	// Soft memory cap for the gVisor packet stack: leaves headroom for
+	// high-throughput flows at default GOGC=100 while capping idle bloat.
+	debug.SetMemoryLimit(96 << 20)
+
 	dataDir := flag.String("data-dir", "", "directory holding the config, logs and DNS journal")
 	socket := flag.String("socket", "/var/run/yellowsocks-tun.sock", "control socket path")
 	flag.Parse()

@@ -7,7 +7,7 @@ import Logs from "./views/Logs.vue";
 import Stats from "./views/Stats.vue";
 import Settings from "./views/Settings.vue";
 import About from "./views/About.vue";
-import { StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
+import { EngineStatus, StartEngine, StopEngine } from "../wailsjs/go/guiapp/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { t, type MsgKey } from "./i18n";
 
@@ -129,10 +129,19 @@ applyTheme();
 
 onMounted(() => {
   mq.addEventListener("change", applyTheme);
+  let gotEvent = false;
   EventsOn("engine:status", (st: { running?: boolean }) => {
+    gotEvent = true;
     engRunning.value = !!st.running;
     engBusy.value = false;
   });
+  // Fetch initial state in case the engine was already running before the
+  // window subscribed (e.g. auto-start or reopening from the tray).
+  EngineStatus()
+    .then((st) => {
+      if (!gotEvent && st) engRunning.value = !!st.running;
+    })
+    .catch(() => {});
 });
 
 onUnmounted(() => {

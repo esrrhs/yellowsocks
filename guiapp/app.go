@@ -281,6 +281,7 @@ func (a *App) Startup(ctx context.Context) {
 	writeInstanceState()
 	go a.watchdogLoop()
 	go a.proxyGuardLoop()
+	go a.logPruneLoop()
 	// The automatic self-check: once per minute while the engine runs, and
 	// once shortly after every engine start.
 	go a.probeLoop()

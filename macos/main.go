@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/esrrhs/gohome/loggo"
@@ -20,6 +21,10 @@ var assets embed.FS
 // file only wires the Wails app for macOS. Build with `wails build` in this
 // directory.
 func main() {
+	// Soft memory cap: keeps normal throughput at default GOGC=100 while
+	// releasing burst heap back to the OS as memory approaches the limit.
+	debug.SetMemoryLimit(128 << 20)
+
 	logWritable, startHidden := true, false
 	if !runningBindingsGeneration {
 		// The app bundle directory is read-only for signed installs, so the

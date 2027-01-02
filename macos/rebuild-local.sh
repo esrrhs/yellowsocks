@@ -72,7 +72,7 @@ codesign --force --deep --sign - "${APP_DIR}"
 
 if [ "${do_helper}" = true ]; then
     echo "==> Updating privileged TUN helper (admin dialog)"
-    helper_src="$(pwd)/${MACOS_DIR}/yellowsocks-tun-helper"
+    helper_src="${MACOS_DIR}/yellowsocks-tun-helper"
     osascript -e "do shell script \"cp \\\"${helper_src}\\\" \\\"${HELPER_DST}\\\" && truncate -s 0 \\\"${HELPER_STDERR}\\\" && launchctl kickstart -k system/com.yellowsocks.tun-helper\" with administrator privileges"
 fi
 
