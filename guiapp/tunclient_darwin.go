@@ -382,8 +382,7 @@ func isPhysicalInterfaceName(name string) bool {
 // recoverTunResidue asks the helper to restore resolver settings a crashed run
 // left hijacked. When the helper is not installed there is nothing it could
 // have changed.
-func recoverTunResidue() {
-	// An active adapter still owns the resolver settings; restoring them now
+func recoverTunResidue() {	// An active adapter still owns the resolver settings; restoring them now
 	// would break the running hijack (and the journal must stay in place until
 	// that adapter tears down).
 	if tunIsActive() {
@@ -394,6 +393,11 @@ func recoverTunResidue() {
 	}
 	_, _ = helperCall(tunHelperRequest{Cmd: "recover"}, 5*time.Second)
 }
+
+// tunDNSHandledInEnable reports whether the platform's bring-up starts the
+// engine's TUN resolver itself. The macOS helper applies the resolver settings
+// and the :53 hijack stays in the engine, so the GUI arms it after tunEnable.
+func tunDNSHandledInEnable() bool { return false }
 
 // --- privileged helper -----------------------------------------------------
 

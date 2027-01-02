@@ -491,18 +491,11 @@ func (s *HTTPServer) handleConnect(clientConn net.Conn, br *bufio.Reader, target
 			return
 		}
 
-		sppTCPAddr, err := net.ResolveTCPAddr("tcp", sppAddr)
-		if err != nil {
-			if n := upstreamErrGate("http:resolve"); n >= 0 {
-				loggo.Error("[HTTP Proxy] Resolve SPP upstream failed: %v%s", err, gateSuffix(n))
-			}
-			sess.Fail(fmt.Errorf("resolve SPP upstream: %w", err))
-			const http502 = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
-			_, _ = clientConn.Write([]byte(http502))
-			return
-		}
-
-		sppConn, err := netdial.DialTCP(nil, sppTCPAddr, 10*time.Second)
+		// Dialed through netdial so the upstream host name is resolved by the
+		// engine's configured resolver: net.ResolveTCPAddr here meant one system
+		// lookup per proxied request, which fails outright on a machine whose
+		// adapter list holds a dead resolver.
+		sppConn, err := netdial.DialTCPAddr(sppAddr, 10*time.Second)
 		if err != nil {
 			if n := upstreamErrGate("http:dial:" + nodeName); n >= 0 {
 				loggo.Error("[HTTP Proxy] Dial SPP upstream %s (%s) failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))

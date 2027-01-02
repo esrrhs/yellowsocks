@@ -223,6 +223,15 @@ type TunParams struct {
 	// OnRollback is called when the watchdog tears the TUN down because the
 	// forwarding pipeline failed its self-probe. It receives the reason.
 	OnRollback func(reason string)
+	// StartDNSListener binds the engine's DNS server on the given address (the
+	// adapter's own address, port 53) so the system resolver reaches the engine
+	// directly instead of through the captured packet pipeline. Called by the
+	// platform once the adapter owns its address; nil means the platform keeps
+	// using the in-process :53 hijack alone.
+	StartDNSListener func(addr string) error
+	// StopDNSListener releases that listener and reverts the engine's TUN-mode
+	// DNS handling. Called on every teardown path, including the forced one.
+	StopDNSListener func()
 	// Soak extends the watchdog's self-probe window (default: two probes
 	// 3s apart). Diagnostics runs set a longer soak so the live adapter can
 	// be inspected before any rollback.
@@ -255,4 +264,14 @@ const (
 	tunGateway4 = "198.18.0.2" // /30 peer used as the takeover next hop
 	tunProbeDNS = "223.5.5.5"  // adapter DNS (AliDNS); the :53 datagram is hijacked in-process
 	tunMTU      = 1500
+	// tunDNSHost is the resolver address published on the adapter; it matches
+	// the host part of tunDNSAddr.
+	tunDNSHost = "127.0.0.1"
+	// tunDNSAddr is where the engine answers the system resolver while the
+	// adapter is up. Loopback on purpose: the query never leaves the machine
+	// and never depends on the capture path, so name resolution keeps working
+	// even while the packet pipeline is being verified or is dead. The
+	// adapter's own address would be routed into wintun instead of being
+	// delivered locally, which is exactly the dependency this avoids.
+	tunDNSAddr = "127.0.0.1:53"
 )

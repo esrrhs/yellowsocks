@@ -5,6 +5,8 @@ import {stats} from '../models';
 import {sppclient} from '../models';
 import {version} from '../models';
 
+export function CleanExpiredLogs():Promise<string>;
+
 export function EnableFrontendEvents():Promise<void>;
 
 export function EngineStatus():Promise<guiapp.EngineStatus>;

@@ -3,7 +3,10 @@
 package guiapp
 
 import (
+	"context"
 	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	"github.com/esrrhs/gohome/loggo"
 	appdns "github.com/esrrhs/yellowsocks/core/dns"
@@ -69,6 +73,14 @@ var wintunDLL []byte
 // the teardown (see enable's cancelled checks).
 const tunBringUpDeadline = 120 * time.Second
 
+// A bring-up that is still advancing (each OS step records a beat) under a
+// saturated host only gets its guard extended while it keeps making progress;
+// a genuinely wedged call goes quiet and is rolled back.
+const (
+	tunBringUpStall = 90 * time.Second
+	tunBringUpMax   = 4 * time.Minute
+)
+
 // tunManager owns the tun2socks engine lifecycle and the Windows routing
 // state around it.
 type tunManager struct {
@@ -96,6 +108,12 @@ type tunManager struct {
 	// rollbackFn is the OnRollback callback of the current run, published so
 	// the forced teardown can report why the adapter disappeared.
 	rollbackFn atomic.Value // func(string)
+	// stopDNS releases the engine's TUN resolver (bound on the adapter
+	// address). Published so the lock-free forced teardown can stop it too.
+	stopDNS atomic.Value // func()
+	// localDNS records that the adapter resolver is the engine's own loopback
+	// socket (instead of the captured :53 hijack). Guarded by mu.
+	localDNS bool
 	// epoch increments on every teardown (forced or not). A bring-up captures
 	// it at start and unwinds itself when it changes: forceTeardown may fire
 	// while enable() is still between steps, and without this check the
@@ -103,14 +121,58 @@ type tunManager struct {
 	// success — leaving the app convinced TUN is on while the adapter is
 	// empty.
 	epoch atomic.Uint64
+	// progressAt is the unix-nano stamp of the last bring-up step that
+	// completed; the guard uses it to distinguish a slow machine from a
+	// wedged call.
+	progressAt atomic.Int64
 }
 
-// dnsOverride remembers one interface's resolver list so it can be put back
+func (m *tunManager) noteProgress() { m.progressAt.Store(time.Now().UnixNano()) }
+
+// dnsOverride remembers one interface's resolver lists so they can be put back
 // when the TUN goes down.
 type dnsOverride struct {
-	luid    wgwinipcfg.LUID
-	alias   string // friendly name, used for the crash-recovery journal
-	servers []netip.Addr
+	luid         wgwinipcfg.LUID
+	alias        string // friendly name, used for the crash-recovery journal
+	servers      []netip.Addr
+	ipv6Servers  []netip.Addr
+	ipv6Disabled bool
+}
+
+// setIPv6BindingEnabled toggles the IPv6 protocol binding on a physical
+// adapter. Router-advertised IPv6 resolvers (typically fe80::1) bypass the
+// IPv4-only :53 hijack and return polluted answers for proxied domains, so
+// while TUN is active the IPv6 binding is disabled on physical adapters to
+// force every lookup through the hijacked IPv4 resolver. It is re-enabled on
+// teardown and on crash recovery.
+func setIPv6BindingEnabled(alias string, enabled bool) error {
+	if alias == "" {
+		return errors.New("empty adapter alias")
+	}
+	verb := "Disable-NetAdapterBinding"
+	if enabled {
+		verb = "Enable-NetAdapterBinding"
+	}
+	escaped := strings.ReplaceAll(alias, "'", "''")
+	script := fmt.Sprintf("$ErrorActionPreference='Stop'; %s -Name '%s' -ComponentID ms_tcpip6", verb, escaped)
+	// Windows PowerShell 5.1 decodes -Command as ANSI, which mangles Chinese
+	// adapter names; -EncodedCommand takes UTF-16LE base64 and preserves them.
+	words := utf16.Encode([]rune(script))
+	raw := make([]byte, 2*len(words))
+	for i, w := range words {
+		binary.LittleEndian.PutUint16(raw[2*i:], w)
+	}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := hiddenCommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded).CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s %s: timed out after 30s", verb, alias)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: %w: %s", verb, alias, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 var manager = &tunManager{}
@@ -132,6 +194,11 @@ func (a *App) stopEnginePinMonitor() {}
 
 // recoverTunResidue restores resolver lists a crashed run left hijacked.
 func recoverTunResidue() { recoverDNSState() }
+
+// tunDNSHandledInEnable reports whether the platform's bring-up starts the
+// engine's TUN resolver itself. The Windows manager does, from step 4b of
+// enable(), so the address and the listener appear together.
+func tunDNSHandledInEnable() bool { return true }
 
 // tunSessionStatsLive returns live TUN diagnostics for the driver/GUI. It
 // never blocks on mu: a stuck bring-up must not freeze the diagnostics the
@@ -204,30 +271,40 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	// m.mu — if enable() deadlocks while holding it, the guard is the only
 	// thing that can still unwind the routing state. It is disarmed as soon
 	// as enable() returns (success or failure).
+	m.noteProgress()
 	guardStop := make(chan struct{})
 	guardDone := make(chan struct{})
 	go func() {
 		defer close(guardDone)
 		// A heavily loaded machine can spend minutes in PowerShell/WMI/tun2socks
-		// setup before the bring-up finishes. Forcing the teardown at the first
-		// deadline under that load used to start a teardown/retry loop that
-		// made the outage worse, so extend the guard while the machine is
-		// saturated (bounded, so a genuinely wedged call is still unwound).
-		const busyExtensions = 5
-		for ext := 0; ; ext++ {
+		// setup before the bring-up finishes. Extend the guard while steps are
+		// still completing or the host is saturated, bounded so a genuinely
+		// wedged call is still unwound.
+		start := time.Now()
+		timer := time.NewTimer(tunBringUpDeadline)
+		defer timer.Stop()
+		for {
 			select {
 			case <-guardStop:
 				return
-			case <-time.After(tunBringUpDeadline):
+			case <-timer.C:
 				if !m.bringingUp.Load() {
 					return
 				}
-				if ext < busyExtensions && systemBusy() {
-					loggo.Warn("[TUN] bring-up exceeded %v while the system is under heavy CPU load; extending guard (%d/%d)",
-						tunBringUpDeadline, ext+1, busyExtensions)
+				elapsed := time.Since(start)
+				idle := time.Since(time.Unix(0, m.progressAt.Load()))
+				busy := systemBusy()
+				if elapsed < tunBringUpMax && (idle < tunBringUpStall || busy) {
+					why := fmt.Sprintf("last step finished %v ago", idle.Round(time.Second))
+					if busy {
+						why += ", system under heavy CPU load"
+					}
+					loggo.Warn("[TUN] bring-up still advancing after %v (%s); extending guard (limit %v)",
+						elapsed.Round(time.Second), why, tunBringUpMax)
+					timer.Reset(15 * time.Second)
 					continue
 				}
-				m.forceTeardown(fmt.Sprintf("bring-up did not finish within %v", tunBringUpDeadline))
+				m.forceTeardown(fmt.Sprintf("bring-up did not finish within %v", elapsed.Round(time.Second)))
 				return
 			}
 		}
@@ -254,6 +331,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	if err := ensureWintunDLL(); err != nil {
 		return fmt.Errorf("prepare wintun.dll: %w", err)
 	}
+	m.noteProgress()
 
 	// 1b. Pin every engine dial to the physical adapter BEFORE the capture
 	// point exists.
@@ -280,6 +358,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		return fmt.Errorf("resolve physical interface LUID: %w", perr)
 	}
 	netdial.SetBindInterface(m.physIfIdx)
+	m.noteProgress()
 
 	// 1c. Clear what a previous run left on the adapter device, still before
 	// the stack reads from it. A surviving address, resolver or takeover route
@@ -291,6 +370,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		_ = excludeLUID.FlushRoutes(family)
 		_ = excludeLUID.FlushIPAddresses(family)
 		_ = excludeLUID.FlushDNS(family)
+		m.noteProgress()
 	}
 
 	// 2. The tun2socks engine creates the wintun adapter itself, the gvisor
@@ -321,6 +401,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		tun2socks_engine.Start()
 		m.stackUp.Store(true)
 		m.stackProxy = params.Socks5Addr
+		m.noteProgress()
 	} else if m.stackProxy != params.Socks5Addr {
 		// The captured flows must reach the engine's inbound on the address
 		// it listens on now. Re-pointing the stack means restarting it,
@@ -358,6 +439,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	luid := adapterDev.LUID()
 	tunLUID := wgwinipcfg.LUID(luid)
 	m.luid = tunLUID
+	m.noteProgress()
 
 	// 4. Addresses FIRST: routes added before the interface owns an address
 	// sit in a half-valid state that Windows never uses for delivery. The
@@ -371,6 +453,38 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		m.teardownLocked()
 		return fmt.Errorf("assign TUN address: %w", err)
 	}
+	m.noteProgress()
+
+	// 4b. The engine's resolver, bound on the address that was just assigned.
+	//
+	// The system resolver then hands its queries to this process directly:
+	// 198.18.0.1 is a local address, so the packet never enters the wintun
+	// capture or the SOCKS5 UDP relay. That is what keeps name resolution
+	// working when the forwarding pipeline is slow or broken — the earlier
+	// design published a public resolver on the adapter and answered it from
+	// inside the captured UDP relay, which turned any stall in that pipeline
+	// into a machine-wide "no such host" while the adapter still swallowed the
+	// traffic.
+	//
+	// The listener must exist before the adapter publishes its DNS server:
+	// queries would otherwise be sent to a socket nobody owns.
+	var stopDNS func()
+	if params.StopDNSListener != nil {
+		stopDNS = params.StopDNSListener
+	}
+	m.stopDNS.Store(stopDNS)
+	m.localDNS = false
+	if params.StartDNSListener != nil {
+		if derr := params.StartDNSListener(tunDNSAddr); derr != nil {
+			// Without the local socket there is nothing to point the adapter
+			// at: fall back to the old hijack path, which at least answers as
+			// long as the pipeline is healthy.
+			loggo.Warn("[TUN] cannot bind the resolver on %s: %v; falling back to the captured :53 hijack", tunDNSAddr, derr)
+		} else {
+			m.localDNS = true
+		}
+	}
+	m.noteProgress()
 
 	// 5. Interface tuning (mirrors wireguard-windows / sing-tun): router
 	// discovery and DAD off (the address must be usable instantly, not sit
@@ -402,6 +516,7 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		m.teardownLocked()
 		return fmt.Errorf("apply interface tuning: %w", err)
 	}
+	m.noteProgress()
 
 	// 6. Default-route takeover as two half-routes (0.0.0.0/1 + 128.0.0.0/1)
 	// so the physical default route stays in place as the fallback when the
@@ -453,41 +568,71 @@ func (m *tunManager) enable(params TunParams) (err error) {
 			loggo.Warn("[TUN] permanent gateway neighbour %s: %v: %s", tunGateway4, nerr, text)
 		}
 	}
-	// SetRoutesForFamily would fail with ERROR_NOT_FOUND on a freshly
-	// created adapter (its internal flush finds no route rows yet): flush
-	// tolerantly, then plain-add the takeover routes.
-	_ = tunLUID.FlushRoutes(wgwinipcfg.AddressFamily(windows.AF_INET))
-	if err := tunLUID.AddRoutes(routesFor()); err != nil {
-		m.teardownLocked()
-		return fmt.Errorf("add v4 routes: %w", err)
-	}
+	m.noteProgress()
+	// The takeover routes (0.0.0.0/1 + 128.0.0.0/1) are installed LAST, in
+	// step 11: they are the capture point, so nothing may be routed into the
+	// adapter until the stack, resolver, policy and firewall are all ready.
+	// Installing them here used to black-hole the whole machine for minutes
+	// whenever a PowerShell step ran slowly on a loaded host.
 
-	// 7. Adapter DNS: the engine's in-process :53 hijack, so every resolver
-	// query on the machine is answered by the smart resolver and proxied
-	// domains receive a fake-ip from the pool.
+	// 6b. Firewall: the adapter is created as a Public network where Windows
+	// blocks inbound, and every answer tun2socks injects into wintun is
+	// inbound on it. Without this rule the tunnel forwards requests and the
+	// replies are dropped, which looks exactly like a dead pipeline.
+	if err := setTunFirewallRules(true); err != nil {
+		// Without the inbound allow rule every reply tun2socks writes back
+		// into wintun is dropped: installing the capture routes would only
+		// black-hole the machine. Abort before touching the routing table.
+		m.teardownLocked()
+		return fmt.Errorf("inbound firewall rule: %w", err)
+	}
+	m.noteProgress()
+
+	// 7. Adapter DNS: the engine's resolver on loopback, so the query is
+	// delivered locally to this process (see step 4b) and answered through the
+	// smart resolver, with a fake-ip for proxied domains.
 	//
-	// The address itself is irrelevant (the datagram is hijacked before it
-	// reaches the wire), but Windows only sends DNS to the adapter when the
-	// adapter owns a server entry, so one must be published. Do NOT call
-	// wgwinipcfg's LUID.FlushDNS here: it is implemented as
-	// SetDNS(family, nil, nil), which CLEARS the very servers just set —
-	// that silently left the adapter with an empty DNS list, Windows kept
-	// resolving through the physical NIC and every proxied name received a
-	// poisoned answer instead of a fake-ip. Resolver-cache invalidation is a
-	// separate concern and is done through ipconfig /flushdns below.
+	// No public resolver is published here on purpose. The earlier design put
+	// 223.5.5.5 on the adapter and answered it from inside the captured UDP
+	// relay, so every lookup depended on the whole pipeline being healthy: one
+	// stalled hop left the machine unable to resolve anything at all.
+	//
+	// Do NOT call wgwinipcfg's LUID.FlushDNS here: it is implemented as
+	// SetDNS(family, nil, nil), which CLEARS the very servers just set.
+	// Resolver-cache invalidation is a separate concern and is done through
+	// ipconfig /flushdns below.
+	dnsServer := tunProbeDNS
+	if m.localDNS {
+		dnsServer = tunDNSHost
+	}
 	if err := tunLUID.SetDNS(
 		wgwinipcfg.AddressFamily(windows.AF_INET),
-		[]netip.Addr{netip.MustParseAddr(tunProbeDNS)}, []string{},
+		[]netip.Addr{netip.MustParseAddr(dnsServer)}, []string{},
 	); err != nil {
-		m.teardownLocked()
-		return fmt.Errorf("set TUN DNS: %w", err)
+		if !m.localDNS {
+			m.teardownLocked()
+			return fmt.Errorf("set TUN DNS: %w", err)
+		}
+		// Windows rejects a loopback resolver on some builds. The hijack is
+		// weaker (it needs the pipeline) but keeps the adapter usable.
+		loggo.Warn("[TUN] the system refused %s as the adapter resolver: %v; falling back to the captured :53 hijack", tunDNSHost, err)
+		m.localDNS = false
+		if serr := tunLUID.SetDNS(
+			wgwinipcfg.AddressFamily(windows.AF_INET),
+			[]netip.Addr{netip.MustParseAddr(tunProbeDNS)}, []string{},
+		); serr != nil {
+			m.teardownLocked()
+			return fmt.Errorf("set TUN DNS: %w", serr)
+		}
 	}
+	m.noteProgress()
 	// The cache still holds answers learned before the takeover (polluted
 	// real IPs for proxied names): without this flush the first lookups of
 	// every domain return those stale records and skip fake-ip entirely.
 	if output, ferr := hiddenCommand("ipconfig", "/flushdns").CombinedOutput(); ferr != nil {
 		loggo.Warn("[TUN] flush resolver cache: %v: %s", ferr, string(output))
 	}
+	m.noteProgress()
 	// Windows answers a lookup by asking EVERY interface's DNS servers in
 	// parallel and taking the first reply ("smart multi-homed name
 	// resolution"). The physical NIC's resolver answers a polluted record in
@@ -497,28 +642,30 @@ func (m *tunManager) enable(params TunParams) (err error) {
 	if err := setSmartResolutionDisabled(true); err != nil {
 		loggo.Warn("[TUN] disable smart name resolution: %v", err)
 	}
+	m.noteProgress()
 	// No service restart follows, on purpose. Dnscache is registered without
 	// SERVICE_ACCEPT_STOP, so `Restart-Service -Force` can never stop it: it
 	// sat on the stop request for the full service timeout and then failed
 	// with "cannot stop the DNS Client service", which cost ~8s of the
 	// bring-up on every single start while changing nothing. The policy is a
-	// registry value the client watches, so writing it is the whole job --
-	// and even without the watch the race it protects against is already
-	// gone, because overridePhysicalDNS points every interface at one
-	// resolver (ours). One more flush covers any answer cached between the
-	// first flush and the policy write.
+	// registry value the client watches, so writing it is the whole job, and
+	// one more flush covers any answer cached between the first flush and the
+	// policy write.
 	if output, ferr := hiddenCommand("ipconfig", "/flushdns").CombinedOutput(); ferr != nil {
 		loggo.Warn("[TUN] flush resolver cache after policy: %v: %s", ferr, string(output))
 	}
+	m.noteProgress()
 	if servers, serr := tunLUID.DNS(); serr != nil {
 		loggo.Warn("[TUN] read back TUN DNS: %v", serr)
 	} else if len(servers) == 0 {
-		loggo.Warn("[TUN] TUN adapter has no IPv4 DNS server: system lookups will bypass the hijack")
+		loggo.Warn("[TUN] TUN adapter has no IPv4 DNS server: system lookups will stay on the physical adapters")
 	}
-	// Undo any take-over a previous run left behind (crash, power loss)
-	// before installing this run's, so the journal holds the real originals.
+	// Undo a take-over a previous (older) run may have left behind: earlier
+	// builds pointed every physical adapter at a public resolver, and a crash
+	// left that in place.
 	recoverDNSState()
-	m.overridePhysicalDNS(tunLUID)
+	m.disablePhysicalIPv6Resolvers(tunLUID)
+	m.noteProgress()
 
 	// 9. The engine's dials were pinned to the physical adapter in step 1b,
 	// before the capture point could see a single packet, so there is nothing
@@ -548,6 +695,40 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		}
 		m.upstreamRT = append(m.upstreamRT, prefix)
 	}
+	m.noteProgress()
+
+	// The two earlier flushes ran BEFORE overridePhysicalDNS, which shells out
+	// to PowerShell for every adapter and can take tens of seconds. During that
+	// window Windows' DNS Client still has half-updated resolver lists and can
+	// cache negative answers (which surface as "no such host") or polluted
+	// records from the old resolvers. Flush once more now that the takeover and
+	// the exception routes are fully installed, so the first real lookup goes
+	// through the hijacked :53 path.
+	if output, ferr := hiddenCommand("ipconfig", "/flushdns").CombinedOutput(); ferr != nil {
+		loggo.Warn("[TUN] flush resolver cache after DNS take-over: %v: %s", ferr, string(output))
+	}
+	m.noteProgress()
+
+	// 11. Capture point LAST: the two /1 routes pull every packet into the
+	// adapter. Everything the pipeline needs (stack, address, in-process
+	// resolver, policy, firewall rule, upstream exceptions) is already in
+	// place, so the window in which traffic can enter a not-yet-ready
+	// pipeline is a single route-table update instead of the whole slow
+	// bring-up (PowerShell steps can take tens of seconds on a loaded host).
+	// Do NOT FlushRoutes on the adapter here: it also deletes the connected
+	// 198.18.0.0/30 route Windows created with the adapter address, and
+	// without it the gateway 198.18.0.2 is no longer on-link, so every packet
+	// sent to the /1 routes' next hop is dropped. Remove only stale copies of
+	// the takeover halves instead; step 1c already flushed anything a previous
+	// run left behind.
+	for _, half := range halfs {
+		_ = tunLUID.DeleteRoute(half, gateway)
+	}
+	if err := tunLUID.AddRoutes(routesFor()); err != nil {
+		m.teardownLocked()
+		return fmt.Errorf("add v4 routes: %w", err)
+	}
+	m.noteProgress()
 
 	// Final gate: if the guard (or a racing disable) tore the state down after
 	// the slow steps, publishing success now would overwrite that teardown's
@@ -557,6 +738,11 @@ func (m *tunManager) enable(params TunParams) (err error) {
 		loggo.Warn("[TUN] bring-up was cancelled by a concurrent teardown; state unwound")
 		return errTunBringUpCanceled
 	}
+	resolver := "captured :53 hijack (pipeline-dependent)"
+	if m.localDNS {
+		resolver = tunDNSAddr + " (in-process)"
+	}
+	loggo.Info("[TUN] resolver for system lookups: %s", resolver)
 	// Publish order matters: `active` first, `stopped` last. A forceTeardown
 	// landing between the two leaves `stopped` set, so the watchdog started
 	// below exits -- but that teardown also fired OnRollback, and the armed
@@ -607,6 +793,7 @@ func (m *tunManager) teardownLocked() {
 	}
 	// Put the interfaces' own resolvers back before the policy is released:
 	// with the TUN gone the physical adapters must answer lookups again.
+	m.stopTUNDNS()
 	m.restorePhysicalDNS()
 	// Restore the resolver policy: with the TUN gone the physical adapters
 	// must answer lookups again, and a stale policy would keep them from
@@ -621,6 +808,13 @@ func (m *tunManager) teardownLocked() {
 		}
 	}
 	m.upstreamRT = nil
+	// Firewall rule cleanup last: loading the PowerShell firewall module is
+	// the slowest step on a saturated host (tens of seconds), and the rule is
+	// harmless without the adapter's routes. Running it here keeps the
+	// network-restoring steps ahead of it.
+	if err := setTunFirewallRules(false); err != nil {
+		loggo.Warn("[TUN] %v", err)
+	}
 
 	// 2. The tun2socks stack and our adapter handle stay up on purpose: the
 	// library is single-shot per process (see enable), and with no address
@@ -674,11 +868,15 @@ func (m *tunManager) forceTeardown(reason string) {
 	}
 	// 2. Resolvers back on every interface we redirected, and the
 	// multi-homed policy released, before anything else can fail.
+	m.stopTUNDNS()
 	m.restorePhysicalDNS()
 	if err := setSmartResolutionDisabled(false); err != nil {
 		loggo.Warn("[TUN] forced teardown: restore smart name resolution: %v", err)
 	}
 	_, _ = hiddenCommand("ipconfig", "/flushdns").CombinedOutput()
+	if err := setTunFirewallRules(false); err != nil {
+		loggo.Warn("[TUN] forced teardown: %v", err)
+	}
 
 	// 3. The tun2socks stack is deliberately left running: with the adapter's
 	// address and routes gone it captures nothing, and stopping it would be
@@ -693,6 +891,67 @@ func (m *tunManager) forceTeardown(reason string) {
 	// "watchdog rollback:" prefix, so the reason goes through bare here.
 	if fn, ok := m.rollbackFn.Load().(func(string)); ok && fn != nil {
 		go fn(reason)
+	}
+}
+
+// tunFirewallRule is the display name of the interface-scoped allow rule that
+// makes the captured replies reachable. See setTunFirewallRules.
+const tunFirewallRule = "YellowSocks TUN"
+
+// setTunFirewallRules installs (enabled=true) or removes the inbound allow rule
+// for the TUN adapter.
+//
+// Windows categorises a freshly created adapter as Public, where inbound
+// traffic is blocked unless a rule allows it. Every packet tun2socks writes
+// back into wintun — SYN+ACK, TLS records, UDP replies — arrives as *inbound*
+// on that adapter, so without this rule the capture works and the answers are
+// silently dropped: DNS lookups through the hijack time out, every TCP
+// connection hangs until the client gives up, and the tunnel looks "dead" while
+// the adapter carries traffic in one direction only. That is the failure the
+// users of TUN mode report as "it freezes my network".
+//
+// The rule is scoped to this adapter by name, so it cannot widen what the
+// physical NICs accept; it is removed on teardown, and a leftover rule from a
+// crash matches no adapter until the next bring-up replaces it.
+func setTunFirewallRules(enabled bool) error {
+	var script string
+	if enabled {
+		script = fmt.Sprintf(
+			"$ErrorActionPreference='SilentlyContinue'; "+
+				"Get-NetFirewallRule -DisplayName '%s' | Remove-NetFirewallRule; "+
+				"New-NetFirewallRule -DisplayName '%s' -Direction Inbound -InterfaceAlias '%s*' "+
+				"-Action Allow -Profile Any -ErrorAction Stop | Out-Null",
+			tunFirewallRule, tunFirewallRule, tunAdapterName)
+	} else {
+		script = fmt.Sprintf(
+			"$ErrorActionPreference='SilentlyContinue'; "+
+				"Get-NetFirewallRule -DisplayName '%s' | Remove-NetFirewallRule",
+			tunFirewallRule)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := hiddenCommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("firewall rule for %s: timed out after 20s", tunAdapterName)
+	}
+	if err != nil {
+		return fmt.Errorf("firewall rule for %s: %w: %s", tunAdapterName, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// stopTUNDNS releases the engine's TUN resolver without touching m.mu, so both
+// the normal teardown and the lock-free forced path can use it.
+func (m *tunManager) stopTUNDNS() {
+	v := m.stopDNS.Load()
+	if v == nil {
+		return
+	}
+	// Clear first: a teardown that runs twice must not stop the resolver the
+	// next bring-up just installed.
+	m.stopDNS.Store((func())(nil))
+	if fn, ok := v.(func()); ok && fn != nil {
+		fn()
 	}
 }
 
@@ -739,29 +998,29 @@ func setSmartResolutionDisabled(disabled bool) error {
 	return nil
 }
 
-// overridePhysicalDNS points every other IPv4 interface at the TUN's
-// resolver for the lifetime of the adapter.
+// disablePhysicalIPv6Resolvers silences the physical adapters' IPv6 resolvers
+// for the lifetime of the adapter, and leaves their IPv4 resolvers alone.
 //
-// Publishing 223.5.5.5 on the TUN alone is not enough: Windows still answers
-// lookups from whichever interface it likes, and the physical NIC's resolver
-// returns a polluted record in single-digit milliseconds — long before the
-// TUN's fake-ip answer comes back. The proxy decision is made from the
-// domain, so a polluted REAL address both skips fake-ip and points the
-// connection at a blocked IP. Redirecting every interface's resolver at the
-// hijacked address makes the outcome independent of Windows' interface
-// choice.
+// Only the IPv6 side is touched, and only for a reason that cannot cost the
+// machine its network: router-advertised IPv6 resolvers (typically fe80::1)
+// answer AAAA queries with real addresses that the IPv4-only TUN capture never
+// sees, so clients would connect out of the physical NIC while the dashboard
+// reads zero. The IPv6 binding is disabled (and journalled, and restored on
+// teardown) instead of rewriting resolver lists.
 //
-// 223.5.5.5 is a public resolver, so even a missed restore (crash, power
-// loss) leaves the machine with working DNS; the normal path puts the
-// original servers back on teardown.
-func (m *tunManager) overridePhysicalDNS(tunLUID wgwinipcfg.LUID) {
+// IPv4 resolvers are deliberately NOT redirected at the TUN. An earlier build
+// published a public resolver (223.5.5.5) on every physical adapter, which made
+// the machine's name resolution depend on a working packet pipeline to answer a
+// query for the very server name that pipeline dials: one stall inside the
+// tunnel took DNS down system-wide — the "yellowsocks froze my network" failure.
+// The TUN adapter carries the engine's resolver on its own address and has the
+// lowest interface metric, which is what makes Windows prefer it.
+func (m *tunManager) disablePhysicalIPv6Resolvers(tunLUID wgwinipcfg.LUID) {
 	rows, err := wgwinipcfg.GetIPInterfaceTable(wgwinipcfg.AddressFamily(windows.AF_INET))
 	if err != nil {
-		loggo.Warn("[TUN] enumerate interfaces for DNS take-over: %v", err)
+		loggo.Warn("[TUN] enumerate interfaces for the IPv6 resolver release: %v", err)
 		return
 	}
-	target := netip.MustParseAddr(tunProbeDNS)
-	family := wgwinipcfg.AddressFamily(windows.AF_INET)
 	var backup []dnsOverride
 	for i := range rows {
 		row := &rows[i]
@@ -769,35 +1028,63 @@ func (m *tunManager) overridePhysicalDNS(tunLUID wgwinipcfg.LUID) {
 		if row.InterfaceLUID == tunLUID || row.InterfaceIndex == 1 {
 			continue
 		}
+		// Unconnected virtual adapters (Wi-Fi Direct, Hyper-V, ...) cannot
+		// answer and their binding cmdlet fails after a long PowerShell
+		// round trip; skipping them keeps the bring-up from stalling on
+		// interfaces that are not carrying the user's traffic anyway.
+		if !row.Connected {
+			continue
+		}
 		prev, derr := row.InterfaceLUID.DNS()
 		if derr != nil {
 			continue
 		}
-		alias := tunAliasByLUID(row.InterfaceLUID)
-		if len(prev) == 1 && prev[0] == target {
-			continue // already pointed here by an earlier run
+		var prev4, prev6 []netip.Addr
+		for _, srv := range prev {
+			if srv.Is4() {
+				prev4 = append(prev4, srv)
+			} else {
+				prev6 = append(prev6, srv)
+			}
 		}
-		if serr := row.InterfaceLUID.SetDNS(family, []netip.Addr{target}, nil); serr != nil {
-			loggo.Warn("[TUN] point interface %d at %s: %v", row.InterfaceIndex, tunProbeDNS, serr)
+		alias := tunAliasByLUID(row.InterfaceLUID)
+		if len(prev6) == 0 {
+			continue // no IPv6 resolver to release
+		}
+		// RA-supplied IPv6 resolvers (fe80::1) answer AAAA queries with real
+		// addresses that bypass the TUN capture entirely.
+		if serr := setIPv6BindingEnabled(alias, false); serr != nil {
+			loggo.Warn("[TUN] disable IPv6 binding on %s: %v", alias, serr)
 			continue
 		}
-		backup = append(backup, dnsOverride{luid: row.InterfaceLUID, alias: alias, servers: prev})
+		backup = append(backup, dnsOverride{
+			luid:         row.InterfaceLUID,
+			alias:        alias,
+			servers:      prev4,
+			ipv6Servers:  prev6,
+			ipv6Disabled: true,
+		})
 	}
 	// Journal first, then apply: a crash between the two leaves a file the
-	// next bring-up repairs, while a crash after both leaves the resolvers
-	// recorded. Publishing comes before the take-over is reported so a forced
+	// next bring-up repairs, while a crash after both leaves the change
+	// recorded. Publishing comes before the release is reported so a forced
 	// teardown racing this point still sees the list it has to put back.
 	entries := make([]tunStateEntry, 0, len(backup))
 	for _, b := range backup {
-		e := tunStateEntry{Alias: b.alias}
+		e := tunStateEntry{Alias: b.alias, IPv6Disabled: b.ipv6Disabled}
 		for _, srv := range b.servers {
 			e.Servers = append(e.Servers, srv.String())
+		}
+		for _, srv := range b.ipv6Servers {
+			e.IPv6Servers = append(e.IPv6Servers, srv.String())
 		}
 		entries = append(entries, e)
 	}
 	saveDNSState(entries)
 	m.dnsBackup.Store(backup)
-	loggo.Info("[TUN] DNS take-over: %d interface(s) now resolve through %s", len(backup), tunProbeDNS)
+	if len(backup) > 0 {
+		loggo.Info("[TUN] released the IPv6 resolvers of %d interface(s); their IPv4 resolvers are left untouched", len(backup))
+	}
 }
 
 // dnsOverrideSnapshot returns the resolver lists replaced by the take-over.
@@ -820,6 +1107,7 @@ func (m *tunManager) restorePhysicalDNS() {
 	}
 	m.dnsBackup.Store([]dnsOverride(nil))
 	family := wgwinipcfg.AddressFamily(windows.AF_INET)
+	family6 := wgwinipcfg.AddressFamily(windows.AF_INET6)
 	for _, b := range saved {
 		servers := b.servers
 		if len(servers) == 0 {
@@ -830,8 +1118,20 @@ func (m *tunManager) restorePhysicalDNS() {
 		if err := b.luid.SetDNS(family, servers, nil); err != nil {
 			loggo.Warn("[TUN] restore interface DNS: %v", err)
 		}
+		if b.ipv6Disabled {
+			if err := setIPv6BindingEnabled(b.alias, true); err != nil {
+				loggo.Warn("[TUN] re-enable IPv6 binding on %s: %v", b.alias, err)
+			} else if len(b.ipv6Servers) > 0 {
+				if err := b.luid.SetDNS(family6, b.ipv6Servers, nil); err != nil {
+					loggo.Warn("[TUN] restore interface IPv6 DNS: %v", err)
+				}
+			}
+		}
 	}
 	clearDNSState()
+	if output, ferr := hiddenCommand("ipconfig", "/flushdns").CombinedOutput(); ferr != nil {
+		loggo.Warn("[TUN] flush resolver cache after DNS restore: %v: %s", ferr, string(output))
+	}
 	loggo.Info("[TUN] DNS take-over released: %d interface(s) restored", len(saved))
 }
 
@@ -865,6 +1165,14 @@ func physicalDefaultRoute(exclude wgwinipcfg.LUID) (uint32, netip.Addr, error) {
 	}
 	return bestRow.InterfaceIndex, bestRow.NextHop.Addr(), nil
 }
+
+// watchdogFailLimit is how many consecutive failed probes (15s apart) roll the
+// TUN back, and watchdogMaxUnverified bounds how long the pipeline may go
+// without a single good probe regardless of CPU load.
+const (
+	watchdogFailLimit     = 3
+	watchdogMaxUnverified = 90 * time.Second
+)
 
 // startWatchdog guards the user's network against a dead pipeline: if the
 // self-probe (an HTTPS fetch routed through the whole TUN pipeline) does
@@ -915,12 +1223,22 @@ func (m *tunManager) startWatchdog(params TunParams) {
 			deadline = params.Soak
 			interval = 5 * time.Second
 		}
+		// A saturated host stretches probes (CPU starvation, not a dead
+		// pipeline), so failures seen under heavy load earn extra attempts up
+		// to this hard cap. The cap is bounded on purpose: an unverified
+		// capture point may never stay installed indefinitely, and every
+		// recorded failure must still end in a rollback if nothing verifies.
+		hardDeadline := deadline
+		if params.Soak <= 0 {
+			hardDeadline = deadline + 45*time.Second
+		}
 		loggo.Info("[TUN] watchdog: soak=%v deadline=%v interval=%v", params.Soak, deadline, interval)
 		soakStart := time.Now()
+		limit := deadline
 		var lastErr error
 		verified := false
 		busyLogged := false
-		for time.Since(soakStart) < deadline {
+		for time.Since(soakStart) < limit {
 			time.Sleep(interval)
 			if stale() {
 				return
@@ -930,28 +1248,31 @@ func (m *tunManager) startWatchdog(params TunParams) {
 				lastErr, verified = nil, true
 				break
 			}
-			if systemBusy() {
-				// Do not judge the pipeline while the machine is starved:
-				// the probe's own timeout is not the pipeline's fault.
-				deadline += interval
-				if !busyLogged {
-					loggo.Warn("[TUN] watchdog: system under heavy CPU load; deferring pipeline checks (%v)", err)
-					busyLogged = true
-				}
-				continue
-			}
 			lastErr = err
+			if systemBusy() {
+				// Do not judge the pipeline on a starved probe alone: grant
+				// the remaining attempts up to the hard cap. lastErr stays
+				// recorded so a pipeline that never verifies rolls back below.
+				if limit < hardDeadline {
+					limit = hardDeadline
+					if !busyLogged {
+						loggo.Warn("[TUN] watchdog: system under heavy CPU load; extending pipeline verification up to %v (%v)", hardDeadline, err)
+						busyLogged = true
+					}
+					continue
+				}
+			}
 			loggo.Warn("[TUN] watchdog soak probe failed: %v", err)
 		}
-		if lastErr != nil {
-			rollback(fmt.Sprintf("self-probe failed: %v", lastErr))
+		if !verified {
+			reason := "self-probe did not pass during soak"
+			if lastErr != nil {
+				reason = fmt.Sprintf("self-probe failed: %v", lastErr)
+			}
+			rollback(reason)
 			return
 		}
-		if verified {
-			loggo.Info("[TUN] watchdog: pipeline verified, probing every 15s")
-		} else {
-			loggo.Info("[TUN] watchdog: pipeline verification deferred until CPU load settles; probing every 15s")
-		}
+		loggo.Info("[TUN] watchdog: pipeline verified, probing every 15s")
 
 		// The international path is monitored separately: a broken upstream
 		// means "no internet" while the machine is still online, which is the
@@ -969,47 +1290,47 @@ func (m *tunManager) startWatchdog(params TunParams) {
 		failures := 0
 		dnsFailures := 0
 		proxyFailures := 0
+		lastHealthy := time.Now()
 		for {
 			time.Sleep(15 * time.Second)
 			if stale() {
 				return
 			}
-			// Skip probes entirely while the machine is pegged: their 8s
-			// budget would expire from CPU starvation, not from a dead
-			// pipeline, and rolling back under that load caused a loop.
-			if systemBusy() {
-				continue
-			}
+			// Probes always run: a dead pipeline must be caught even while the
+			// host is saturated. Heavy load only widens the tolerance by one
+			// failure; it must never disable failure counting, otherwise a
+			// pegged machine leaves a black-holed TUN up forever. The
+			// lastHealthy deadline is the backstop for the whole loop.
 			if err := pipelineProbe(); err != nil {
-				if systemBusy() {
-					continue
-				}
 				failures++
-				loggo.Warn("[TUN] watchdog: fresh pipeline probe failed (%d/3): %v", failures, err)
-				if failures >= 3 {
+				loggo.Warn("[TUN] watchdog: fresh pipeline probe failed (%d/%d): %v", failures, watchdogFailLimit, err)
+				limit := watchdogFailLimit
+				if systemBusy() {
+					limit++
+				}
+				if failures >= limit || time.Since(lastHealthy) >= watchdogMaxUnverified {
 					rollback(fmt.Sprintf("pipeline dead: %v", err))
 					return
 				}
 				continue
 			}
 			failures = 0
-			if systemBusy() {
-				continue
-			}
+			lastHealthy = time.Now()
 			fake, derr := resolveProxiedFakeIP()
 			if derr != nil {
 				dnsFailures++
-				loggo.Warn("[TUN] watchdog: DNS hijack probe failed (%d/3): %v", dnsFailures, derr)
-				if dnsFailures >= 3 {
+				loggo.Warn("[TUN] watchdog: DNS hijack probe failed (%d/%d): %v", dnsFailures, watchdogFailLimit, derr)
+				limit := watchdogFailLimit
+				if systemBusy() {
+					limit++
+				}
+				if dnsFailures >= limit || time.Since(lastHealthy) >= watchdogMaxUnverified {
 					rollback(fmt.Sprintf("DNS hijack dead: %v", derr))
 					return
 				}
 				continue
 			}
 			dnsFailures = 0
-			if systemBusy() {
-				continue
-			}
 			if err := proxiedDial(fake); err != nil {
 				proxyFailures++
 				if proxyFailures%4 == 1 {
@@ -1169,8 +1490,10 @@ func (m *tunManager) shutdown() {
 const tunStateName = "tun-dns-state.json"
 
 type tunStateEntry struct {
-	Alias   string   `json:"alias"`
-	Servers []string `json:"servers"`
+	Alias        string   `json:"alias"`
+	Servers      []string `json:"servers"`
+	IPv6Servers  []string `json:"ipv6_servers,omitempty"`
+	IPv6Disabled bool     `json:"ipv6_disabled,omitempty"`
 }
 
 type tunState struct {
@@ -1236,6 +1559,7 @@ func recoverDNSState() {
 		return
 	}
 	family := wgwinipcfg.AddressFamily(windows.AF_INET)
+	family6 := wgwinipcfg.AddressFamily(windows.AF_INET6)
 	restored := 0
 	for _, e := range entries {
 		luid, ok := luidByFriendlyName(e.Alias)
@@ -1254,6 +1578,21 @@ func recoverDNSState() {
 		if err := luid.SetDNS(family, servers, nil); err != nil {
 			loggo.Warn("[TUN] recover resolvers on %s: %v", e.Alias, err)
 			continue
+		}
+		if e.IPv6Disabled {
+			if err := setIPv6BindingEnabled(e.Alias, true); err != nil {
+				loggo.Warn("[TUN] recover IPv6 binding on %s: %v", e.Alias, err)
+			} else if len(e.IPv6Servers) > 0 {
+				var servers6 []netip.Addr
+				for _, s := range e.IPv6Servers {
+					if addr, err := netip.ParseAddr(s); err == nil {
+						servers6 = append(servers6, addr)
+					}
+				}
+				if err := luid.SetDNS(family6, servers6, nil); err != nil {
+					loggo.Warn("[TUN] recover IPv6 resolvers on %s: %v", e.Alias, err)
+				}
+			}
 		}
 		restored++
 	}

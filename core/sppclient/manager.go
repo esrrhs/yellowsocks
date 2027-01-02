@@ -83,6 +83,10 @@ func (n *Node) getEffectiveBandwidth() int {
 const (
 	defaultHealthCheckInterval = 10 * time.Second
 	nodeProbeTimeout           = 3 * time.Second
+	// nodeProbeDownConfirm is how many consecutive failed probes take an
+	// already-alive channel out of service. A single miss is treated as link
+	// noise: the channel keeps carrying traffic and the next sweep decides.
+	nodeProbeDownConfirm = int32(2)
 )
 
 // dialNetworkForProto returns the IP protocol used to reach an SPP server.
@@ -340,6 +344,17 @@ func (nr *nodeRuntime) hasRecentTraffic(window time.Duration) bool {
 // probe error in the log.
 const probeWarnInterval = time.Minute
 
+// logProbeMiss records a probe that failed while the channel is still in
+// service (see nodeProbeDownConfirm). It is an Info line: the channel keeps
+// working, so this must not look like an outage.
+func (nr *nodeRuntime) logProbeMiss(err error, fails int32) {
+	if fails != 1 {
+		return // one line per streak
+	}
+	loggo.Info("[SPP Manager] Channel [%s] probe missed (%d/%d before it is taken out of service): %v",
+		nr.node.Name, fails, nodeProbeDownConfirm, err)
+}
+
 // logProbeFailure records why a down channel's probe failed. The transition out
 // of "alive" is logged immediately, repeats are folded into one line per
 // minute: a network switch used to black out the only channel for minutes with
@@ -496,6 +511,14 @@ func newManager(nodes []*Node, localSocks5 string, interval time.Duration) (*Man
 	// Initial synchronous probe (TCP liveness, then one real request per
 	// alive node so the nodes page has numbers on first paint)
 	m.probeAllNodes()
+	// Startup is the worst moment to judge a link: the engine is still binding
+	// listeners, the machine is busy, and a single 3s probe can miss on a link
+	// that is perfectly fine a moment later. One short second chance keeps the
+	// tunnel usable from the first request instead of waiting a health interval.
+	if len(m.getAliveCandidatesLocked()) == 0 {
+		time.Sleep(700 * time.Millisecond)
+		m.probeAllNodes()
+	}
 	m.probeRealRequests()
 
 	// Only start clients for nodes that probed alive. Do not keep a reconnecting
@@ -558,9 +581,21 @@ func (m *Manager) probeAllNodes() {
 				return
 			}
 			if !alive {
-				rt.alive.Store(false)
-				rt.consecutiveFails.Add(1)
+				fails := rt.consecutiveFails.Add(1)
 				rt.consecutiveOks.Store(0)
+				// One dropped SYN must not black out the only upstream. A
+				// channel that answered a second ago is still the best route
+				// the user has: taking it out of service costs every proxied
+				// request a "no upstream SPP proxy available" until the next
+				// sweep, while a genuinely dead channel loses at most one more
+				// health interval. This is what made the same build report a
+				// dead network on a machine whose link simply drops the odd
+				// probe.
+				if wasAlive && fails < nodeProbeDownConfirm {
+					rt.logProbeMiss(perr, fails)
+					return
+				}
+				rt.alive.Store(false)
 				rt.logProbeFailure(perr, wasAlive)
 				return
 			}

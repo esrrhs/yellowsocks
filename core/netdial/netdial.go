@@ -60,9 +60,35 @@ func WrapDialer(d *net.Dialer) *net.Dialer {
 }
 
 // DialTimeout dials network/address with the bind control applied.
+//
+// When a direct resolver is configured (see resolver.go) and the address
+// carries a host name, the name is resolved by the engine first: the system
+// resolver on some machines answers slowly or not at all, and every hop of the
+// tunnel depends on this call.
 func DialTimeout(network, addr string, timeout time.Duration) (net.Conn, error) {
+	if needsEngineResolution(addr) {
+		host, port, err := net.SplitHostPort(addr)
+		if err == nil {
+			return dialHost(network, host, port, timeout)
+		}
+	}
 	d := net.Dialer{Timeout: timeout, Control: Control}
 	return d.Dial(network, addr)
+}
+
+// DialTCPAddr is DialTimeout restricted to TCP, returning the concrete type the
+// proxy handshakes need.
+func DialTCPAddr(addr string, timeout time.Duration) (*net.TCPConn, error) {
+	conn, err := DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("dial %s returned %T, want *net.TCPConn", addr, conn)
+	}
+	return tcpConn, nil
 }
 
 // DialTCP is DialTimeout restricted to TCP with a local address.
@@ -133,7 +159,12 @@ func BindUDPConnFamily(c *net.UDPConn, network string) error {
 
 // Dialer returns a net.Dialer preconfigured with the bind control, for
 // libraries that construct their own sockets (DoH HTTP transport, miekg/dns
-// clients).
+// clients). Host names are resolved through the configured direct resolver
+// when one is set, for the reason given on DialTimeout.
 func Dialer(timeout time.Duration) net.Dialer {
-	return net.Dialer{Timeout: timeout, Control: Control}
+	d := net.Dialer{Timeout: timeout, Control: Control}
+	if addr := DirectResolver(); addr != "" {
+		d.Resolver = directNetResolver(addr)
+	}
+	return d
 }

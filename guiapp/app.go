@@ -16,6 +16,7 @@ import (
 	"github.com/esrrhs/gohome/loggo"
 	"github.com/esrrhs/yellowsocks/core"
 	"github.com/esrrhs/yellowsocks/core/config"
+	"github.com/esrrhs/yellowsocks/core/netdial"
 	"github.com/esrrhs/yellowsocks/core/sppclient"
 	"github.com/esrrhs/yellowsocks/core/stats"
 	"github.com/esrrhs/yellowsocks/core/version"
@@ -42,6 +43,9 @@ type guiSettings struct {
 	// still reads the same value as the window.
 	Language     string `json:"language,omitempty"`
 	AppliedPorts string `json:"sysproxy_applied_ports,omitempty"`
+	// LogRetentionDays bounds how many calendar days of dated log files are
+	// kept in the data directory (defaults to logclean.DefaultRetentionDays).
+	LogRetentionDays int `json:"log_retention_days,omitempty"`
 }
 
 // defaultConfig is written on first launch. It uses the same format as the
@@ -139,10 +143,22 @@ type App struct {
 	// tunRetries counts automatic rebuild attempts since the last success.
 	// A failure schedules the next attempt with exponential backoff; only
 	// exhausting the ladder hands the problem back to a manual click.
-	tunRetries   int
-	proxyGuard   bool   // keep the OS proxy registration ours, persisted too
-	language     string // UI language, shared by window and tray (English only)
-	appliedPorts string // ports registered with the OS, for stale cleanup
+	tunRetries int
+	// tunRetryGen invalidates scheduled retries: a manual toggle bumps it so
+	// a retry goroutine already sleeping or waiting for load to settle exits
+	// instead of racing the user's own attempt.
+	tunRetryGen uint64
+	// tunRollbackRetries counts the rebuild attempts that followed a watchdog
+	// rollback (the adapter came up and the pipeline then failed its probe).
+	// A successful bring-up resets tunRetries but must NOT reset this one:
+	// otherwise a platform where forwarding never works loops forever —
+	// enable, probe fails, enabled again — and every lap takes the machine's
+	// traffic down for the length of the soak. One automatic rebuild is
+	// allowed; after that the failure waits for a manual toggle.
+	tunRollbackRetries int
+	proxyGuard         bool   // keep the OS proxy registration ours, persisted too
+	language           string // UI language, shared by window and tray (English only)
+	appliedPorts       string // ports registered with the OS, for stale cleanup
 
 	// tunApplyMu serializes bring-up and teardown of the adapter. Two paths
 	// race for it: StartEngine asynchronously restores the persisted TUN
@@ -281,7 +297,8 @@ func (a *App) Startup(ctx context.Context) {
 	writeInstanceState()
 	go a.watchdogLoop()
 	go a.proxyGuardLoop()
-	go a.logPruneLoop()
+	// Remove expired daily logs and hang dumps, once at startup and every 6h.
+	go a.logCleanupLoop()
 	// The automatic self-check: once per minute while the engine runs, and
 	// once shortly after every engine start.
 	go a.probeLoop()
@@ -379,6 +396,12 @@ func (a *App) StartEngine() error {
 		a.emitStatusLocked(err)
 		return err
 	}
+	// The engine resolves its own host names (the upstream node, direct relays)
+	// through the configured domestic resolver instead of whatever the adapter
+	// list hands the Go resolver: a stale DHCP entry or an unreachable IPv6
+	// resolver here is enough to make every node probe time out, which shows up
+	// as "the proxy is down" while the network is fine.
+	netdial.SetDirectResolver(cfg.DirectDNS)
 	engine := core.NewEngine(cfg)
 	if err := engine.Start(); err != nil {
 		a.emitStatusLocked(err)
@@ -561,6 +584,17 @@ func (a *App) TunSessionStats() string { return tunSessionStatsLive() }
 func (a *App) SetTunMode(on bool) error {
 	a.mu.Lock()
 	a.tunWanted = on
+	a.tunRetryGen++
+	if on {
+		// A manual toggle is the manual retry the rollback ladder asks for.
+		// Clear the previous failure up front so the chip paints the pending
+		// state the moment the click lands instead of staying on "retry".
+		a.tunRollbackRetries = 0
+		a.tunRetries = 0
+		a.tunErr = ""
+	} else {
+		a.tunRetries = 0
+	}
 	persistErr := a.persistSettingsLocked()
 	a.mu.Unlock()
 	if persistErr != nil {
@@ -589,6 +623,7 @@ func (a *App) SetTunMode(on bool) error {
 		a.emitStatus()
 		return err
 	}
+	a.emitStatus()
 	return a.applyTun()
 }
 
@@ -598,13 +633,23 @@ func (a *App) SetTunMode(on bool) error {
 // tonight's logs show a transient blip costing a manual click when the
 // watchdog was actually right to roll back. Only after the ladder runs out
 // does the failure land in the chip as a manual retry.
+//
+// The ladder is short on purpose (one automatic retry). Every attempt installs
+// the takeover state before the pipeline is verified, so a platform where TUN
+// forwarding does not work at all pays for each rung with a window in which
+// the machine's traffic goes into an adapter nothing answers. One retry keeps
+// a genuine transient (the reason the ladder exists) cheap without turning a
+// permanently broken pipeline into minutes of repeated outages.
 const (
-	tunRetryMax = 5
+	tunRetryMax = 2
 	// Each retry re-runs the network-ready gate, so backing off generously
 	// costs no connectivity (TUN stays off) and avoids toggling the adapter
 	// while the machine is still settling after boot.
 	tunRetryBase = 15 * time.Second
 	tunRetryCap  = 2 * time.Minute
+	// tunRollbackRetryMax is how many rebuilds a watchdog rollback may trigger
+	// before the failure becomes manual (see App.tunRollbackRetries).
+	tunRollbackRetryMax = 1
 )
 
 const (
@@ -669,15 +714,18 @@ func (a *App) scheduleTunRetry(reason string) {
 		a.tunRetries = 0
 		a.mu.Unlock()
 		loggo.Error("[GUI] TUN auto-retry gave up after %d attempts (%s); waiting for a manual retry", tunRetryMax, reason)
+		a.emitStatus()
 		return
 	}
 	n := a.tunRetries
+	gen := a.tunRetryGen
 	wait := tunRetryBase << (n - 1)
 	if wait > tunRetryCap {
 		wait = tunRetryCap
 	}
 	a.mu.Unlock()
 	loggo.Warn("[GUI] TUN failed (%s); automatic retry %d/%d in %v", reason, n, tunRetryMax, wait)
+	a.emitStatus()
 	go func() {
 		sleep := func(d time.Duration) bool {
 			t := time.NewTimer(d)
@@ -700,7 +748,7 @@ func (a *App) scheduleTunRetry(reason string) {
 		loggedBusy := false
 		for {
 			a.mu.Lock()
-			wanted := a.tunWanted
+			wanted := a.tunWanted && a.tunRetryGen == gen
 			a.mu.Unlock()
 			if !wanted {
 				return
@@ -715,6 +763,12 @@ func (a *App) scheduleTunRetry(reason string) {
 			if !sleep(10 * time.Second) {
 				return
 			}
+		}
+		a.mu.Lock()
+		stillWanted := a.tunWanted && a.tunRetryGen == gen
+		a.mu.Unlock()
+		if !stillWanted {
+			return
 		}
 		_ = a.applyTun()
 	}()
@@ -749,10 +803,20 @@ func (a *App) applyTun() error {
 		return errors.New("tun mode is not wanted")
 	}
 	running, cfg := a.running, a.lastCfg
-	a.mu.Unlock()
 	if !running {
-		return uiErr("err.tunNeedRunning", nil)
+		needErr := uiErr("err.tunNeedRunning", nil)
+		a.tunErr = needErr.Error()
+		a.tunRetries = 0
+		a.mu.Unlock()
+		a.emitStatus()
+		return needErr
 	}
+	// A new attempt supersedes the previous failure: without clearing it the
+	// status keeps reporting tun_error while the slow bring-up runs, so the
+	// chip stays on "retry" and looks unresponsive after the click.
+	a.tunErr = ""
+	a.mu.Unlock()
+	a.emitStatus()
 
 	if tunNeedsElevation() && !isElevated() {
 		// Persisted already; hand over to an elevated copy of ourselves and
@@ -834,12 +898,18 @@ func (a *App) applyTun() error {
 		}
 		return err
 	}
-	// The adapter is up: flip the engine into TUN-mode DNS handling so every
+	// The adapter is up: pin the engine's dials to the physical NIC and flip it
+	// into TUN-mode DNS handling, so every captured :53 query is answered
+	// in-process (smart split + fake-ip) and proxied domains reach the upstream
+	// by name instead of as real IPs. Platforms that start the resolver inside
+	// the bring-up (Windows, through TunParams.StartDNSListener) have already
+	// done it — doing it again would drop their caches right after the first
+	// query was answered.
 	a.bindEngineToPhysical()
 	a.startEnginePinMonitor()
-	// captured :53 query is answered in-process (smart split + fake-ip) and
-	// proxied domains reach the upstream by name instead of as real IPs.
-	a.enableTUNDNS()
+	if !tunDNSHandledInEnable() {
+		a.enableTUNDNS()
+	}
 	// macOS runs the adapter in the privileged helper, so a helper-side
 	// watchdog rollback cannot call back into this process; poll the helper so
 	// the UI stops claiming TUN is up when it is not.
@@ -913,7 +983,7 @@ func (a *App) restoreSystemProxyAfterTun() {
 
 // handleTunRollback is the single recovery path shared by the platform
 // watchdog and the adapter-disappeared poller. It flips the state off, gives
-// the machine its normal DNS/proxy path back, and only then schedules a slow
+// the machine its normal DNS/proxy path back, and only then schedules one
 // automatic rebuild.
 func (a *App) handleTunRollback(reason string) {
 	a.stopEnginePinMonitor()
@@ -921,9 +991,22 @@ func (a *App) handleTunRollback(reason string) {
 	a.mu.Lock()
 	a.tunActive = false
 	a.tunErr = reason
+	a.tunRollbackRetries++
+	attempts := a.tunRollbackRetries
 	a.mu.Unlock()
 	a.emitStatus()
 	a.restoreSystemProxyAfterTun()
+	if attempts > tunRollbackRetryMax {
+		// The adapter comes up and the pipeline dies again every time. Another
+		// lap would only take the machine's traffic down for the length of the
+		// soak once more, so the failure waits for the user to retry the switch.
+		a.mu.Lock()
+		a.tunRetries = 0
+		a.mu.Unlock()
+		loggo.Error("[GUI] TUN keeps failing its self-probe after the adapter is up (%s); no further automatic rebuild", reason)
+		a.emitStatus()
+		return
+	}
 	a.scheduleTunRetry(reason)
 }
 
@@ -1003,7 +1086,48 @@ func (a *App) tunParamsFrom(cfg core.EngineConfig) TunParams {
 	params.OnRollback = func(reason string) {
 		a.handleTunRollback("watchdog rollback: " + reason)
 	}
+	// The platform brings the resolver up as soon as the adapter owns its
+	// address, so the system's lookups are answered by this engine directly
+	// (no capture, no UDP relay). Doing it inside the bring-up instead of after
+	// it keeps the window where the adapter has a DNS server but nobody listens
+	// on it as short as possible.
+	params.StartDNSListener = a.startTUNDNSListener
+	params.StopDNSListener = a.stopTUNDNSListener
 	return params
+}
+
+// startTUNDNSListener flips the engine's DNS server into TUN handling and binds
+// it on the adapter address. Returns an error when the engine or its resolver
+// is gone, which the bring-up turns into a rollback.
+func (a *App) startTUNDNSListener(addr string) error {
+	a.mu.Lock()
+	e := a.engine
+	a.mu.Unlock()
+	if e == nil {
+		return errors.New("engine is not running")
+	}
+	dns := e.DNS()
+	if dns == nil {
+		return errors.New("engine DNS server is not running")
+	}
+	if err := dns.EnableTUN(""); err != nil {
+		return fmt.Errorf("enable TUN DNS handling: %w", err)
+	}
+	return dns.StartTUNListener(addr)
+}
+
+// stopTUNDNSListener reverts startTUNDNSListener. Safe at any point.
+func (a *App) stopTUNDNSListener() {
+	a.mu.Lock()
+	e := a.engine
+	a.mu.Unlock()
+	if e == nil {
+		return
+	}
+	if dns := e.DNS(); dns != nil {
+		dns.StopTUNListener()
+		dns.DisableTUN()
+	}
 }
 
 // GetAutoStartCore reports whether the engine auto-starts with the app.
@@ -1089,7 +1213,7 @@ func (a *App) SetLaunchAtLogin(on bool) error {
 // persistSettingsLocked writes the current GUI settings to disk. Callers
 // must hold a.mu.
 func (a *App) persistSettingsLocked() error {
-	return saveSettings(guiSettings{
+	st := guiSettings{
 		SystemProxy:   a.sysProxyWanted,
 		AutoStartCore: a.autoStartCore,
 		LaunchAtLogin: a.launchAtLogin,
@@ -1097,7 +1221,13 @@ func (a *App) persistSettingsLocked() error {
 		ProxyGuard:    a.proxyGuard,
 		Language:      a.language,
 		AppliedPorts:  a.appliedPorts,
-	})
+	}
+	// Preserve the retention setting: it is read directly from disk by the
+	// log cleanup loop, so a settings write must not drop it.
+	if prev, err := loadSettings(); err == nil {
+		st.LogRetentionDays = prev.LogRetentionDays
+	}
+	return saveSettings(st)
 }
 
 // applySystemProxyLocked registers or removes the OS-wide proxy using the
@@ -1580,8 +1710,8 @@ func (a *App) statusLocked() EngineStatus {
 		AutoStartCore: a.autoStartCore,
 		LaunchAtLogin: a.launchAtLogin,
 		ProxyGuard:    a.proxyGuard,
-		TunRetrying:   a.tunWanted && !a.tunActive && a.tunRetries > 0,
-		TunPending:    a.tunWanted && !a.tunActive && a.tunErr == "",
+		TunRetrying:   a.running && a.tunWanted && !a.tunActive && a.tunRetries > 0,
+		TunPending:    a.running && a.tunWanted && !a.tunActive && a.tunErr == "",
 	}
 	if a.running {
 		st.Socks5 = a.lastCfg.Socks5Listen

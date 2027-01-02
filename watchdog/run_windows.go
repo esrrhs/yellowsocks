@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/esrrhs/gohome/loggo"
+	"github.com/esrrhs/yellowsocks/core/logclean"
 	"golang.org/x/sys/windows"
 )
 
@@ -79,6 +80,12 @@ func run() int {
 		Prefix:    "yellowsocks-watchdog",
 		NoLogFile: !dirWritable(dir),
 	})
+	sweepWatchdogLogs := func() {
+		if res := logclean.Sweep(dir, logclean.DefaultRetentionDays); res.Removed > 0 {
+			loggo.Info("[WATCHDOG] removed %d expired log files (%d bytes)", res.Removed, res.Bytes)
+		}
+	}
+	sweepWatchdogLogs()
 
 	handle, claimed, cerr := claimMutex(watchdogMutexName)
 	if !claimed {
@@ -110,12 +117,24 @@ func run() int {
 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	nextCleanup := time.Now().Add(6 * time.Hour)
+	// The network guard runs on its own goroutine and 15s schedule: it is the
+	// only part of this process that looks at the machine's connectivity rather
+	// than at the app's liveness, and slow probes (PowerShell, DNS timeouts)
+	// must never delay the liveness poll that restarts a dead GUI.
+	net := newNetWatch(dir)
+	go net.run(func() bool { return mutexHeld(appMutexName) })
 	for {
+		if time.Now().After(nextCleanup) {
+			sweepWatchdogLogs()
+			nextCleanup = time.Now().Add(6 * time.Hour)
+		}
 		if _, err := os.Stat(stopPath); err == nil {
 			loggo.Info("[WATCHDOG] stop marker present; exiting")
 			return 0
 		}
-		if mutexHeld(appMutexName) {
+		appUp := mutexHeld(appMutexName)
+		if appUp {
 			if !appWasUp {
 				loggo.Info("[WATCHDOG] app is up")
 				appWasUp = true

@@ -32,7 +32,7 @@ func main() {
 		// cannot, so this must run before logging starts.
 		logWritable, startHidden = guiapp.Boot()
 		loggo.Ini(loggo.Config{
-			Level:     loggo.NameToLevel("info"),
+			Level:     loggo.NameToLevel("debug"),
 			Prefix:    "yellowsocks-gui",
 			NoLogFile: !logWritable,
 		})

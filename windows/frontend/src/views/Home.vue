@@ -32,6 +32,7 @@ const actionError = ref("");
 const autoStart = ref(false);
 const launchAtLogin = ref(false);
 const tunMode = ref(false);
+const tunBusy = ref(false);
 const probe = ref<guiapp.ProbeReport | null>(null);
 const proxyGuard = ref(false);
 // Empty until the backend reports the modes its active policy supports. The
@@ -139,13 +140,37 @@ async function toggleLaunchAtLogin() {
 }
 
 async function toggleTunMode() {
+  // One click, one bring-up: SetTunMode stays pending for the whole adapter
+  // build, so a second click must not queue another applyTun behind it.
+  if (tunBusy.value) return;
   actionError.value = "";
+  const tunOn =
+    status.value.tun ||
+    status.value.tun_pending ||
+    status.value.tun_retrying ||
+    tunMode.value;
+  // In the error state the chip is visually off and offers "retry": the
+  // click must ask for TUN on again even when tunMode already says false.
+  const retry = !!status.value.tun_error && !status.value.tun && !status.value.tun_retrying;
+  const next = retry ? true : !tunOn;
+  tunBusy.value = true;
+  if (next) {
+    // Paint the starting state immediately; the backend also clears tun_error
+    // and emits tun_pending, but the event can trail the click on a busy host.
+    status.value.tun_error = "";
+    status.value.tun_pending = true;
+    status.value.tun_retrying = false;
+  }
   try {
-    const next = !tunMode.value;
     await SetTunMode(next);
     tunMode.value = next;
   } catch (e: any) {
     actionError.value = errText(e);
+    const st = await EngineStatus().catch(() => null);
+    if (st) status.value = new guiapp.EngineStatus(st);
+    else status.value.tun_pending = false;
+  } finally {
+    tunBusy.value = false;
   }
 }
 
@@ -570,7 +595,7 @@ function capRate(v?: number | null): string {
       </button>
       <button
         class="option-toggle"
-        :class="{ on: status.tun || status.tun_pending, err: !!status.tun_error && !status.tun_retrying }"
+        :class="{ on: status.tun || status.tun_pending || status.tun_retrying, err: !!status.tun_error && !status.tun_retrying && !tunBusy }"
         :title="tunTitle"
         @click="toggleTunMode"
       >

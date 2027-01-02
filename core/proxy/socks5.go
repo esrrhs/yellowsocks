@@ -447,17 +447,9 @@ func (s *Socks5Server) handleConnect(clientConn net.Conn, targetHost string, tar
 			return
 		}
 
-		sppTCPAddr, err := net.ResolveTCPAddr("tcp", sppAddr)
-		if err != nil {
-			if n := upstreamErrGate("socks5:resolve:" + sppAddr); n >= 0 {
-				loggo.Error("[SOCKS5] Resolve SPP upstream %s failed: %v%s", sppAddr, err, gateSuffix(n))
-			}
-			sess.Fail(fmt.Errorf("resolve SPP upstream: %w", err))
-			_ = network.Sock5SendConnectReply(clientConn, 0x01, "0.0.0.0:0")
-			return
-		}
-
-		sppConn, err := netdial.DialTCP(nil, sppTCPAddr, 10*time.Second)
+		// netdial resolves the upstream host name with the engine's configured
+		// resolver instead of the system one (see netdial/resolver.go).
+		sppConn, err := netdial.DialTCPAddr(sppAddr, 10*time.Second)
 		if err != nil {
 			if n := upstreamErrGate("socks5:dial:" + nodeName); n >= 0 {
 				loggo.Error("[SOCKS5] Dial SPP upstream %s (%s) failed: %v%s", sppAddr, nodeName, err, gateSuffix(n))

@@ -3,8 +3,10 @@
 package guiapp
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // createNoWindow tells the loader not to give the child a console at all.
@@ -26,5 +28,18 @@ func hiddenCommand(name string, args ...string) *exec.Cmd {
 		HideWindow:    true,
 		CreationFlags: createNoWindow,
 	}
+	return cmd
+}
+
+// hiddenCommandContext is hiddenCommand with a bounding context, so a slow or
+// wedged helper (PowerShell module loading on a saturated host) cannot pin a
+// teardown path indefinitely.
+func hiddenCommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+	cmd.WaitDelay = 2 * time.Second
 	return cmd
 }

@@ -74,6 +74,10 @@ type Server struct {
 	stopOnce       sync.Once
 	janitorOnce    sync.Once
 
+	// tunListeners is the resolver socket bound to the TUN adapter's own
+	// address while TUN mode is on (see tunlistener.go).
+	tunListeners tunListenerSet
+
 	// TUN-mode DNS hijack + fake-ip (see fakeip.go). Flipped at runtime so the
 	// engine does not need a restart to switch between plain-proxy and TUN.
 	tunMode        atomic.Bool
@@ -328,6 +332,9 @@ func (s *Server) Stop() error {
 }
 
 func (s *Server) shutdownListeners() error {
+	// The TUN listener is bound by StartTUNListener, not Start, so Stop has to
+	// release it explicitly (engine restart while TUN is up).
+	s.StopTUNListener()
 	var firstErr error
 	if s.udpServer != nil && s.udpServer.PacketConn != nil {
 		// Shutdown() ignores a PacketConn when ActivateAndServe has not marked

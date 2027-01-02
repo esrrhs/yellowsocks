@@ -27,3 +27,7 @@ func tunShutdownPlatform() error { return nil }
 func tunSessionStatsLive() string { return "unsupported" }
 
 func recoverTunResidue() {}
+
+// tunDNSHandledInEnable reports whether the platform's bring-up starts the
+// engine's TUN resolver itself (Windows does, see TunParams.StartDNSListener).
+func tunDNSHandledInEnable() bool { return false }
