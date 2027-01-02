@@ -647,6 +647,10 @@ const (
 	// while the machine is still settling after boot.
 	tunRetryBase = 15 * time.Second
 	tunRetryCap  = 2 * time.Minute
+	// tunRetryBusyWaitCap bounds how long retries wait for the CPU load to
+	// settle. A machine with background hogs stays above the busy threshold
+	// indefinitely, so an unbounded wait meant TUN never retried at all.
+	tunRetryBusyWaitCap = 2 * time.Minute
 	// tunRollbackRetryMax is how many rebuilds a watchdog rollback may trigger
 	// before the failure becomes manual (see App.tunRollbackRetries).
 	tunRollbackRetryMax = 1
@@ -746,6 +750,7 @@ func (a *App) scheduleTunRetry(reason string) {
 		// Wait for the load to settle instead; the attempt counter only
 		// advances when an attempt actually runs.
 		loggedBusy := false
+		var busySince time.Time
 		for {
 			a.mu.Lock()
 			wanted := a.tunWanted && a.tunRetryGen == gen
@@ -754,6 +759,17 @@ func (a *App) scheduleTunRetry(reason string) {
 				return
 			}
 			if !systemBusy() {
+				break
+			}
+			if busySince.IsZero() {
+				busySince = time.Now()
+			}
+			// A machine with background CPU hogs never drops below the busy
+			// threshold, so waiting for the load to settle without a bound
+			// would keep TUN off forever. After the bounded wait, attempt once
+			// anyway and let enable()'s own step timeouts bound the work.
+			if time.Since(busySince) >= tunRetryBusyWaitCap {
+				loggo.Warn("[GUI] TUN retry %d/%d: still under heavy CPU load after %v; attempting anyway", n, tunRetryMax, tunRetryBusyWaitCap)
 				break
 			}
 			if !loggedBusy {

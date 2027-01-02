@@ -33,11 +33,16 @@ import (
 // skipped whenever the loop itself was not scheduled on time, and the restart
 // budget stops a wedged installation from turning into a boot loop.
 const (
-	selfCheckInterval   = 10 * time.Second
-	selfCheckStrikes    = 4 // four consecutive failed rounds is ~40s of trouble
-	heartbeatMaxAge     = 90 * time.Second
-	selfRestartWindow   = 15 * time.Minute
-	selfRestartMaxCount = 3
+	selfCheckInterval = 10 * time.Second
+	selfCheckStrikes  = 4 // four consecutive failed rounds is ~40s of trouble
+	// Whole-machine CPU saturation can delay a message probe, so a blocked
+	// thread under load needs far longer continuous evidence before the app
+	// restarts. A genuine wedge never recovers and still crosses this bound
+	// (the 2027-01-02 Wails SetFocus stall lasted 2m44s).
+	selfCheckBusyStrikes = 12 // ~2 minutes of uninterrupted probe failures
+	heartbeatMaxAge      = 90 * time.Second
+	selfRestartWindow    = 15 * time.Minute
+	selfRestartMaxCount  = 3
 )
 
 // Ping records that the window content is alive. Called from the frontend on a
@@ -50,6 +55,7 @@ func (a *App) healthSelfCheckLoop() {
 	loggo.Info("[GUI] self-check armed: UI heartbeat, window thread and tray loop; sustained failure restarts the app")
 	prev := time.Now()
 	strikes := 0
+	lastBusy := false
 	ticker := time.NewTicker(selfCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -67,32 +73,46 @@ func (a *App) healthSelfCheckLoop() {
 			prev = now
 			// A machine pegged by something else starves a 4s message probe
 			// and the WebView heartbeat while the app itself is fine; restart
-			// adds load and makes the outage worse. Defer the verdict until
-			// the load settles instead of counting strikes.
-			if systemBusy() {
-				if strikes > 0 {
-					loggo.Info("[GUI] self-check: system is under heavy CPU load; deferring verdict")
-				}
-				strikes = 0
-				continue
-			}
-			reason := a.healthProblem(now)
-			if reason != "" && systemBusy() {
-				// The probes themselves can straddle the moment load spikes.
-				strikes = 0
-				continue
-			}
+			// adds load and makes the outage worse. The probes still run so a
+			// genuinely blocked message loop (a hung SetFocus/SendMessage in
+			// the UI thread) can be told apart from a merely slow one by
+			// requiring far longer continuous failure while the machine is busy.
+			reason, threadBlocked := a.healthProblem(now)
 			if reason == "" {
-				if strikes > 0 {
+				// Under load a single missed probe is routine noise; only log
+				// recovery for a run long enough to have been worth noticing.
+				if strikes > 0 && (!lastBusy || strikes >= selfCheckStrikes) {
 					loggo.Info("[GUI] self-check: healthy again after %d failed round(s)", strikes)
 				}
 				strikes = 0
+				lastBusy = false
+				continue
+			}
+			busy := systemBusy()
+			if busy && !threadBlocked {
+				// A late WebView heartbeat under CPU starvation is expected;
+				// wait for the load to settle instead of restarting into it.
+				if strikes >= selfCheckStrikes {
+					loggo.Info("[GUI] self-check: system is under heavy CPU load; deferring verdict")
+				}
+				strikes = 0
+				lastBusy = false
 				continue
 			}
 			strikes++
+			lastBusy = busy
+			if busy {
+				if strikes == selfCheckStrikes {
+					loggo.Warn("[GUI] self-check: %s; still failing under heavy CPU load, watching (%d rounds before restart)", reason, selfCheckBusyStrikes)
+				}
+				if strikes >= selfCheckBusyStrikes {
+					strikes = 0
+					a.selfRestart(reason)
+				}
+				continue
+			}
 			if strikes == 1 {
 				loggo.Warn("[GUI] self-check: %s; watching", reason)
-				continue
 			}
 			if strikes >= selfCheckStrikes {
 				strikes = 0
@@ -103,29 +123,30 @@ func (a *App) healthSelfCheckLoop() {
 }
 
 // healthProblem names the first failed signal, or returns "" when everything
-// that should be answering is answering.
-func (a *App) healthProblem(now time.Time) string {
+// that should be answering is answering. threadBlocked distinguishes a silent
+// Win32 message loop (tray or window thread) from a late WebView heartbeat.
+func (a *App) healthProblem(now time.Time) (reason string, threadBlocked bool) {
 	a.mu.Lock()
 	quitting := a.quitting
 	a.mu.Unlock()
 	if quitting {
-		return ""
+		return "", false
 	}
 	if !trayLoopResponsive() {
-		return "the tray icon is not answering"
+		return "the tray icon is not answering", true
 	}
 	visible, mainOK := mainWindowState()
 	if !mainOK {
-		return "the window thread is not answering"
+		return "the window thread is not answering", true
 	}
 	// A hidden window is allowed to be quiet (Chromium throttles background
 	// timers); only a window the user is looking at must keep beating.
 	if visible {
 		if age := time.Duration(now.UnixNano() - a.uiHeartbeat.Load()); age > heartbeatMaxAge {
-			return fmt.Sprintf("the window content has not answered for %s", age.Round(time.Second))
+			return fmt.Sprintf("the window content has not answered for %s", age.Round(time.Second)), false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // selfRestart falls back to the ordinary restart handover. The guard process

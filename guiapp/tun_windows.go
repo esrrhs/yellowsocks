@@ -78,7 +78,12 @@ const tunBringUpDeadline = 120 * time.Second
 // a genuinely wedged call goes quiet and is rolled back.
 const (
 	tunBringUpStall = 90 * time.Second
-	tunBringUpMax   = 4 * time.Minute
+	// On a saturated host (other processes pegging every core) every
+	// PowerShell step in the bring-up can take tens of seconds; 4 minutes cut
+	// off a bring-up that was still making progress, so the bounded limit
+	// keeps room for a full sequence of slow steps while a genuinely wedged
+	// call is still unwound.
+	tunBringUpMax = 6 * time.Minute
 )
 
 // tunManager owns the tun2socks engine lifecycle and the Windows routing
@@ -928,11 +933,15 @@ func setTunFirewallRules(enabled bool) error {
 				"Get-NetFirewallRule -DisplayName '%s' | Remove-NetFirewallRule",
 			tunFirewallRule)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Loading the NetSecurity module is the slowest step of the bring-up on a
+	// CPU-saturated machine (the module import alone can exceed 20s), so the
+	// timeout has to tolerate that or every attempt burns out before writing
+	// the rule and TUN can never come up.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	out, err := hiddenCommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("firewall rule for %s: timed out after 20s", tunAdapterName)
+		return fmt.Errorf("firewall rule for %s: timed out after 90s", tunAdapterName)
 	}
 	if err != nil {
 		return fmt.Errorf("firewall rule for %s: %w: %s", tunAdapterName, err, strings.TrimSpace(string(out)))

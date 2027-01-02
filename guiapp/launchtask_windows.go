@@ -64,11 +64,15 @@ func ensureLaunchTask() error {
 $name = %s
 $exe  = %s
 $cur  = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-if ($cur -and $cur.Actions[0].Execute -eq $exe) { exit 0 }
+# Task Scheduler's default priority (7) maps to BELOW_NORMAL_PRIORITY_CLASS,
+# which starves the app and its WebView2 children whenever the machine is
+# busy. 4..6 map to normal, so an existing task stuck at the default is
+# repaired too.
+if ($cur -and $cur.Actions[0].Execute -eq $exe -and $cur.Settings.Priority -ge 4 -and $cur.Settings.Priority -le 6) { exit 0 }
 $act  = New-ScheduledTaskAction -Execute $exe -Argument %s -WorkingDirectory %s
 $prin = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
 $trg  = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-$set  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+$set  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5
 Register-ScheduledTask -TaskName $name -Action $act -Principal $prin -Trigger $trg -Settings $set -Force | Out-Null
 `, psString(launchTaskName), psString(exe), psString(launchTaskArgs), psString(dir))
 	if out, err := hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).CombinedOutput(); err != nil {

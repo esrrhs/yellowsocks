@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
-
 	"github.com/energye/systray"
 	"github.com/esrrhs/gohome/loggo"
 )
@@ -394,14 +392,26 @@ func trayRate(n int64) string {
 // correctness lock: a show that finishes lets the next click through at once.
 var trayShowInFlight atomic.Bool
 
+// timedTrayStep runs one raise step and names it in the log when it returns
+// late. A step that never returns is caught by the tray watchdog and its
+// goroutine dump instead.
+func timedTrayStep(name string, f func()) {
+	start := time.Now()
+	f()
+	if d := time.Since(start); d > 2*time.Second {
+		loggo.Warn("[GUI] tray show: %s took %s", name, d.Round(time.Millisecond))
+	}
+}
+
 // showMainWindow raises the window from the tray, from a goroutine of its own.
-// The Wails runtime calls below marshal to the window's UI thread and some of
-// them wait for it; running them on the tray message thread made one stuck
-// call take the whole tray down with it (the icon stays, clicks do nothing).
+// The platform steps live in showMainWindowSteps (tray_show_*.go): the Wails
+// runtime calls marshal to the window's UI thread and some of them wait for
+// it, and on 2027-01-02 the Windows UI thread wedged in Wails' SetFocus while
+// this goroutine waited in SetWindowPos, freezing both for 2m44s.
 // Unminimising is not enough for a window that was closed to the tray (that
 // one is hidden, not minimised), and Windows will not hand the foreground to
-// a process that is not already in front of the user, so the always-on-top
-// round trip is what actually pulls it above whatever had focus.
+// a process that is not already in front of the user, so the raise still asks
+// for topmost and activation.
 func showMainWindow(a *App) {
 	ctx := a.ctx
 	if ctx == nil {
@@ -413,23 +423,7 @@ func showMainWindow(a *App) {
 	}
 	defer trayShowInFlight.Store(false)
 
-	// A step that returns late names itself in the log; a step that never
-	// returns is caught by the tray watchdog and its goroutine dump instead.
-	step := func(name string, f func()) {
-		start := time.Now()
-		f()
-		if d := time.Since(start); d > 2*time.Second {
-			loggo.Warn("[GUI] tray show: %s took %s", name, d.Round(time.Millisecond))
-		}
-	}
-	step("unminimise", func() { wailsruntime.WindowUnminimise(ctx) })
-	step("show", func() { wailsruntime.WindowShow(ctx) })
-	step("topmost", func() {
-		wailsruntime.WindowSetAlwaysOnTop(ctx, true)
-		wailsruntime.WindowSetAlwaysOnTop(ctx, false)
-	})
-	// Accessory apps are not activated by WindowShow alone.
-	step("activate", activateWindowApp)
+	showMainWindowSteps(ctx)
 }
 
 // trayIcon returns icon bytes in the format the platform expects: Windows

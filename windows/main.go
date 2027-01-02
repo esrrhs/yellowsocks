@@ -37,6 +37,12 @@ func main() {
 			NoLogFile: !logWritable,
 		})
 
+		// The logon task is registered with Task Scheduler's default priority,
+		// which Windows maps to BELOW_NORMAL_PRIORITY_CLASS. Fix that before
+		// WebView2 and the watchdog are created so they inherit normal priority
+		// instead of being starved behind CPU-heavy normal-priority processes.
+		guiapp.EnsureNormalPriority()
+
 		// A previous instance may have been hard-killed while the system proxy
 		// was registered; clear that stale registration before WebView2 starts,
 		// because a proxy pointing at a dead port would block the WebView2
